@@ -29,11 +29,17 @@ public sealed class Win32Window
     private static readonly object s_lock = new();
     private static readonly Dictionary<IntPtr, Win32Window> s_windows = new();
     private static bool s_classRegistered;
-    private const string ClassName = "RitschyMirrorWindowClass";
+    private const string ClassName = "RitschyMirrorZHCNWindowClass";
+    private const uint WS_EX_TOOLWINDOW = 0x00000080;
+    private const uint WS_POPUP = 0x80000000;
+    // Unsichtbarer Owner fuer den taskbar-freien Modus. Windows nimmt nur unowned
+    // Top-Level-Fenster in die Taskleiste auf; WS_EX_TOOLWINDOW + Owner entfernt das
+    // Symbol zuverlaessig, ohne das sichtbare Spiegel-Fenster zu beeinflussen.
+    private IntPtr _ownerHwnd = IntPtr.Zero;
 
     // ── Maus-Sperre (output_mode "fullscreen_block") ─────────────────────
     // Low-Level-Maus-Hook haelt den Cursor aus dem Ziel-Display-Rechteck. Funktioniert
-    // auf JEDEM Setup (auch Cross-Adapter), ohne echtes Exclusive-Fullscreen.
+    // auf JEDEM Setup (auch Cross-Adapter), rein im Fenstermodus.
     private LowLevelMouseProc? _mouseProc;
     private IntPtr _mouseHook = IntPtr.Zero;
     private RECT _blockRect;
@@ -42,7 +48,8 @@ public sealed class Win32Window
     private Thread? _hookThread;
     private volatile uint _hookThreadId;
 
-    public Win32Window(string title, int x, int y, int width, int height, bool borderless)
+    public Win32Window(string title, int x, int y, int width, int height, bool borderless,
+                       bool hideFromTaskbar = true)
     {
         // Klasse nur EINMAL pro Prozess registrieren (statischer WndProc, s. Feld-Kommentar oben).
         lock (s_lock)
@@ -67,11 +74,18 @@ public sealed class Win32Window
         // Borderless (WS_POPUP) fuer Vollbild, sonst overlapped Fenster.
         uint style = borderless ? 0x80000000 /*WS_POPUP*/ : 0x00CF0000 /*WS_OVERLAPPEDWINDOW*/;
         uint exStyle = borderless ? 0x00000008u /*WS_EX_TOPMOST*/ : 0u;
+        if (hideFromTaskbar)
+        {
+            exStyle |= WS_EX_TOOLWINDOW;
+            _ownerHwnd = CreateWindowEx(
+                WS_EX_TOOLWINDOW, ClassName, "", WS_POPUP,
+                0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
+        }
 
         Hwnd = CreateWindowEx(
             exStyle, ClassName, title, style,
             x, y, width, height,
-            IntPtr.Zero, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
+            _ownerHwnd, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
         if (Hwnd != IntPtr.Zero) { lock (s_lock) s_windows[Hwnd] = this; }
 
         ShowWindow(Hwnd, 5 /*SW_SHOW*/);
@@ -99,12 +113,15 @@ public sealed class Win32Window
     {
         DisableCursorBlock();
         var h = Hwnd;
+        var owner = _ownerHwnd;
         Hwnd = IntPtr.Zero;
+        _ownerHwnd = IntPtr.Zero;
         if (h != IntPtr.Zero)
         {
             lock (s_lock) s_windows.Remove(h);
             DestroyWindow(h); // synchron → WM_DESTROY → PostQuitMessage(0)
         }
+        if (owner != IntPtr.Zero) DestroyWindow(owner);
         // Das von WM_DESTROY gepostete WM_QUIT (und Restnachrichten) hier am Thread abraeumen,
         // sonst beendet es beim naechsten PumpMessages sofort die frische Session.
         while (PeekMessage(out _, IntPtr.Zero, 0, 0, 1 /*PM_REMOVE*/)) { }

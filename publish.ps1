@@ -1,5 +1,5 @@
 <#
-  publish.ps1 — baut RitschyMirror self-contained (eine .exe, ohne .NET am Ziel-PC) nach .\publish\.
+  publish.ps1 — baut RitschyMirrorZHCN self-contained (eine .exe, ohne .NET am Ziel-PC) nach .\publish\.
   Danach install.ps1 ausfuehren (kopiert + Verknuepfungen + optional URL-ACL/Firewall).
 
   Aufruf:  powershell -ExecutionPolicy Bypass -File publish.ps1
@@ -12,7 +12,7 @@ try {
     dotnet publish -c Release -r win-x64 --self-contained `
         -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
         -o publish
-    $exe = Join-Path $dir "publish\RitschyMirror.exe"
+    $exe = Join-Path $dir "publish\RitschyMirrorZHCN.exe"
     if (-not (Test-Path $exe)) { throw "Publish fehlgeschlagen: $exe nicht gefunden." }
     Write-Host "Fertig: $exe" -ForegroundColor Green
     Write-Host "Naechster Schritt: install.ps1 (am Ziel-PC)" -ForegroundColor Green

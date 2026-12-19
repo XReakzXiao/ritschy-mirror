@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -24,14 +25,14 @@ public sealed class Renderer : IDisposable
 
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _ctx;
-    private readonly IDXGISwapChain1 _swapChain;
+    private readonly IDXGISwapChain1 _swapChain = null!;
     private ID3D11RenderTargetView _rtv = null!;
-    private readonly ID3D11VertexShader _vs;
-    private readonly ID3D11PixelShader _ps;
-    private readonly ID3D11PixelShader _psCursor;
-    private readonly ID3D11SamplerState _sampler;
-    private readonly ID3D11Buffer _cbuffer;
-    private readonly ID3D11BlendState _blend;
+    private readonly ID3D11VertexShader _vs = null!;
+    private readonly ID3D11PixelShader _ps = null!;
+    private readonly ID3D11PixelShader _psCursor = null!;
+    private readonly ID3D11SamplerState _sampler = null!;
+    private readonly ID3D11Buffer _cbuffer = null!;
+    private readonly ID3D11BlendState _blend = null!;
 
     public int Width { get; private set; }
     public int Height { get; private set; }
@@ -44,53 +45,89 @@ public sealed class Renderer : IDisposable
         Width = width;
         Height = height;
 
-        var format = bitDepth >= 10 ? Format.R10G10B10A2_UNorm : Format.B8G8R8A8_UNorm;
-        var scDesc = new SwapChainDescription1
+        // Auch der Renderer muss bei einem Fehler in der Mitte des Aufbaus (z.B. einer der
+        // Shader) seine bereits erzeugte Swapchain/RTV wieder freigeben. Der Aufrufer kann
+        // ein Objekt, dessen Konstruktor geworfen hat, nicht mehr erreichen.
+        try
         {
-            Width = (uint)width,
-            Height = (uint)height,
-            Format = format,
-            Stereo = false,
-            SampleDescription = new SampleDescription(1, 0),
-            BufferUsage = Usage.RenderTargetOutput,
-            BufferCount = 2,
-            Scaling = Scaling.Stretch,
-            SwapEffect = SwapEffect.FlipDiscard,
-            AlphaMode = AlphaMode.Ignore,
-            Flags = SwapChainFlags.None,
-        };
-        _swapChain = factory.CreateSwapChainForHwnd(_device, hwnd, scDesc);
-        factory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAltEnter);
-        CreateRtv();
+            var format = bitDepth >= 10 ? Format.R10G10B10A2_UNorm : Format.B8G8R8A8_UNorm;
+            var scDesc = new SwapChainDescription1
+            {
+                Width = (uint)width,
+                Height = (uint)height,
+                Format = format,
+                Stereo = false,
+                SampleDescription = new SampleDescription(1, 0),
+                BufferUsage = Usage.RenderTargetOutput,
+                BufferCount = 2,
+                Scaling = Scaling.Stretch,
+                SwapEffect = SwapEffect.FlipDiscard,
+                AlphaMode = AlphaMode.Ignore,
+                Flags = SwapChainFlags.None,
+            };
+            _swapChain = factory.CreateSwapChainForHwnd(_device, hwnd, scDesc);
+            factory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAltEnter);
+            CreateRtv();
 
-        // Shader kompilieren
-        Compiler.Compile(Shaders.Hlsl, "VSMain", "tonemap.hlsl", "vs_5_0", out var vsBlob, out var vsErr);
-        if (vsBlob is null) throw new Exception("VS-Compile: " + (vsErr?.AsString() ?? "unbekannt"));
-        Compiler.Compile(Shaders.Hlsl, "PSMain", "tonemap.hlsl", "ps_5_0", out var psBlob, out var psErr);
-        if (psBlob is null) throw new Exception("PS-Compile: " + (psErr?.AsString() ?? "unbekannt"));
-        Compiler.Compile(Shaders.Hlsl, "PSCursor", "tonemap.hlsl", "ps_5_0", out var pcBlob, out var pcErr);
-        if (pcBlob is null) throw new Exception("PSCursor-Compile: " + (pcErr?.AsString() ?? "unbekannt"));
-        _vs = _device.CreateVertexShader(vsBlob.AsBytes());
-        _ps = _device.CreatePixelShader(psBlob.AsBytes());
-        _psCursor = _device.CreatePixelShader(pcBlob.AsBytes());
-        vsBlob.Dispose(); psBlob.Dispose(); pcBlob.Dispose();
+            // Shader kompilieren. WICHTIG: den Byte-Array-Overload verwenden, nicht den
+            // String-Overload von Vortice 3.6.2. Letzterer übergibt die Zeichenzahl als
+            // Puffergröße an D3DCompile, obwohl StringToHGlobalAnsi auf einer deutschen /
+            // chinesischen Codepage mehr ANSI-Bytes erzeugt. Dadurch fehlte am Ende der
+            // Zeichenkette ausgerechnet der Cursor-Pixel-Shader (X3501).
+            var vsCode = CompileShader("VSMain", "vs_5_0");
+            var psCode = CompileShader("PSMain", "ps_5_0");
+            var pcCode = CompileShader("PSCursor", "ps_5_0");
+            _vs = _device.CreateVertexShader(vsCode);
+            _ps = _device.CreatePixelShader(psCode);
+            _psCursor = _device.CreatePixelShader(pcCode);
 
-        // Alpha-Blend fuer den Cursor (Straight-Alpha ueber das fertige Bild).
-        _blend = _device.CreateBlendState(new BlendDescription(Blend.SourceAlpha, Blend.InverseSourceAlpha));
+            // Alpha-Blend fuer den Cursor (Straight-Alpha ueber das fertige Bild).
+            _blend = _device.CreateBlendState(new BlendDescription(Blend.SourceAlpha, Blend.InverseSourceAlpha));
 
-        _sampler = _device.CreateSamplerState(new SamplerDescription
+            _sampler = _device.CreateSamplerState(new SamplerDescription
+            {
+                Filter = Filter.MinMagMipLinear,
+                AddressU = TextureAddressMode.Clamp,
+                AddressV = TextureAddressMode.Clamp,
+                AddressW = TextureAddressMode.Clamp,
+                ComparisonFunc = ComparisonFunction.Never,
+                MinLOD = 0,
+                MaxLOD = float.MaxValue,
+            });
+
+            _cbuffer = _device.CreateBuffer(new BufferDescription(
+                (uint)Marshal.SizeOf<ShaderParams>(), BindFlags.ConstantBuffer, ResourceUsage.Default));
+        }
+        catch
         {
-            Filter = Filter.MinMagMipLinear,
-            AddressU = TextureAddressMode.Clamp,
-            AddressV = TextureAddressMode.Clamp,
-            AddressW = TextureAddressMode.Clamp,
-            ComparisonFunc = ComparisonFunction.Never,
-            MinLOD = 0,
-            MaxLOD = float.MaxValue,
-        });
+            Dispose();
+            throw;
+        }
+    }
 
-        _cbuffer = _device.CreateBuffer(new BufferDescription(
-            (uint)Marshal.SizeOf<ShaderParams>(), BindFlags.ConstantBuffer, ResourceUsage.Default));
+    /// <summary>
+    /// HLSL als UTF-8-Bytes kompilieren, damit die an D3DCompile übergebene Länge exakt
+    /// der Puffergröße entspricht (siehe Kommentar im Konstruktor).
+    /// </summary>
+    private static byte[] CompileShader(string entryPoint, string profile)
+    {
+        var source = Encoding.UTF8.GetBytes(Shaders.Hlsl);
+        var result = Compiler.Compile(source, entryPoint, "tonemap.hlsl", profile,
+            out var blob, out var errorBlob);
+        try
+        {
+            if (result.Failure || blob is null)
+            {
+                var detail = errorBlob is null ? "未知编译错误" : Encoding.UTF8.GetString(errorBlob.AsBytes()).Trim();
+                throw new InvalidOperationException($"着色器 {entryPoint} ({profile}) 编译失败: {detail}");
+            }
+            return blob.AsBytes();
+        }
+        finally
+        {
+            blob?.Dispose();
+            errorBlob?.Dispose();
+        }
     }
 
     private void CreateRtv()
@@ -247,23 +284,6 @@ public sealed class Renderer : IDisposable
     }
 
     public void Present(bool vsync) => _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None);
-
-    /// <summary>
-    /// Echtes DXGI-Exclusive-Fullscreen versuchen. Schlaegt fehl, wenn Ziel-Output an einem
-    /// ANDEREN Adapter haengt als das Render-Device (Cross-Adapter) — dann false → Caller
-    /// faellt auf borderless + Maus-Sperre zurueck.
-    /// </summary>
-    public bool TrySetExclusiveFullscreen(IDXGIOutput? output)
-    {
-        try { _swapChain.SetFullscreenState(true, output); return true; }
-        catch { return false; }
-    }
-
-    /// <summary>Exclusive-Fullscreen verlassen — MUSS vor dem Swapchain-Dispose passieren (DXGI-Pflicht).</summary>
-    public void ExitFullscreen()
-    {
-        try { _swapChain.SetFullscreenState(false, null); } catch { }
-    }
 
     public void Dispose()
     {

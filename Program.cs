@@ -9,16 +9,23 @@ internal static class Program
     private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
     // Named-Objekte für Single-Instance (Mutex) + „Einstellungen zeigen"-Signal an die laufende Instanz.
-    internal const string ShowSettingsEvent = "RitschyMirror.ShowSettings.Event";
-    private const string MutexName = "RitschyMirror.SingleInstance.Mutex";
+    // Eigener Namensraum der Offline-Edition, damit ein alter/abgestuerzter Prozess der
+    // Upstream-Version den Start nicht blockiert und die beiden Editionen getrennt bleiben.
+    internal const string ShowSettingsEvent = "RitschyMirrorZHCN.Offline.ShowSettings.Event";
+    private const string MutexName = "RitschyMirrorZHCN.Offline.SingleInstance.Mutex";
 
     [STAThread]
     private static void Main()
     {
         // Single-Instance: läuft schon eine Kopie, bitten wir sie nur, die Einstellungen
-        // zu öffnen, und beenden uns. Verhindert doppelte Tray-Icons + Agent-Port-Konflikt.
-        using var mutex = new Mutex(initiallyOwned: true, MutexName, out bool createdNew);
-        if (!createdNew)
+        // zu öffnen, und beenden uns. Verhindert doppelte Tray-Icons und Mirror-Sessions.
+        using var mutex = new Mutex(initiallyOwned: false, MutexName, out _);
+        bool ownsMutex = false;
+        // WaitOne(0) unterscheidet zuverlaessig: neuer Mutex wird sofort uebernommen,
+        // laufende Zweitinstanz -> false, verwaiste (abandoned) Instanz -> Exception + Uebernahme.
+        try { ownsMutex = mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { ownsMutex = true; }
+        if (!ownsMutex)
         {
             try { EventWaitHandle.OpenExisting(ShowSettingsEvent).Set(); } catch { }
             return;
@@ -30,7 +37,7 @@ internal static class Program
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new TrayContext(Environment.GetCommandLineArgs()));
-        GC.KeepAlive(mutex);  // Mutex bis App-Ende am Leben halten
+        try { Application.Run(new TrayContext(Environment.GetCommandLineArgs())); }
+        finally { try { mutex.ReleaseMutex(); } catch { } }
     }
 }

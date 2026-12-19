@@ -19,6 +19,7 @@
   "source_display": 0,
   "target_display": 0,
   "output_mode": "windowed",
+  "hide_taskbar_icon": true,
   "windowed": true,
   "window_width": 1280,
   "window_height": 720,

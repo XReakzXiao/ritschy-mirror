@@ -16,7 +16,7 @@ namespace RitschyMirror;
 public sealed class SettingsForm : Form
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValue = "RitschyMirror";
+    private const string RunValue = AppInfo.Name;
     private const int LX = 16, CX = 230, VX = 500, ROW = 32;
 
     private readonly MirrorEngine _engine;
@@ -38,14 +38,17 @@ public sealed class SettingsForm : Form
     {
         _engine = engine; _appSettingsPath = appSettingsPath; _app = app;
         _cfg = MirrorConfig.Load(engine.ConfigPath);
+        _cfg.OutputMode = _cfg.ResolveOutputMode();  // legacy "exclusive" -> fullscreen_block
 
-        Text = $"RitschyMirror — Einstellungen  v{AppInfo.Version}";
+        Text = $"{AppInfo.Name} — 设置  v{AppInfo.Version}";
         Icon = AppIcon.Load(small: false);
+        ShowInTaskbar = !_cfg.HideTaskbarIcon;
+        if (_cfg.HideTaskbarIcon) MinimizeBox = false;
         ClientSize = new Size(620, 780);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(520, 420);
         // Auf kleinen/kurzen Bildschirmen nie höher als der Arbeitsbereich — sonst rutscht die
-        // untere Button-Leiste (Schließen / Auf Updates prüfen) aus dem sichtbaren Fenster.
+        // untere Button-Leiste (Schließen) aus dem sichtbaren Fenster.
         var wa = Screen.PrimaryScreen?.WorkingArea;
         if (wa is { } a && Height > a.Height - 16) Height = a.Height - 16;
 
@@ -62,15 +65,13 @@ public sealed class SettingsForm : Form
         BuildAbout();
         _loading = false;
 
-        var start = new Button { Text = "Start / Stop", Location = new Point(12, 9), Width = 120, Height = 30 };
+        var start = new Button { Text = "开始 / 停止", Location = new Point(12, 9), Width = 150, Height = 30 };
         start.Click += (_, _) => { if (_engine.IsRunning) _engine.Stop(); else StartWithCheck(); };
-        var restart = new Button { Text = "Neustart (Struktur)", Location = new Point(140, 9), Width = 160, Height = 30 };
+        var restart = new Button { Text = "重启（结构设置）", Location = new Point(168, 9), Width = 190, Height = 30 };
         restart.Click += (_, _) => { _engine.Stop(); StartWithCheck(); };
-        var close = new Button { Text = "Schließen", Location = new Point(308, 9), Width = 110, Height = 30 };
+        var close = new Button { Text = "关闭", Location = new Point(496, 9), Width = 112, Height = 30 };
         close.Click += (_, _) => Close();
-        var update = new Button { Text = "↻ Auf Updates prüfen", Location = new Point(426, 9), Width = 172, Height = 30 };
-        update.Click += (_, _) => CheckForUpdates(update);
-        bottom.Controls.AddRange(new Control[] { start, restart, close, update });
+        bottom.Controls.AddRange(new Control[] { start, restart, close });
     }
 
     /// <summary>Start mit Vorab-Check — bei fehlendem Quell-/Ziel-Monitor klare Meldung statt
@@ -80,7 +81,7 @@ public sealed class SettingsForm : Form
         var err = _engine.Preflight();
         if (err != null)
         {
-            MessageBox.Show(this, err + ".", "RitschyMirror", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, err + "。", AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         _engine.Start();
@@ -107,13 +108,31 @@ public sealed class SettingsForm : Form
         _y += 22;
     }
 
-    private ComboBox ComboRow(string label, string[] items, string current, Action<string> set)
+    private sealed class Choice
+    {
+        public string Value { get; }
+        public string Label { get; }
+        public Choice(string value, string label) { Value = value; Label = label; }
+        public override string ToString() => Label;
+    }
+
+    private static Choice[] Choices(params (string Value, string Label)[] items) =>
+        items.Select(i => new Choice(i.Value, i.Label)).ToArray();
+
+    private static void SelectChoice(ComboBox combo, string value)
+    {
+        combo.SelectedItem = combo.Items.Cast<Choice>()
+            .FirstOrDefault(c => string.Equals(c.Value, value, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private ComboBox ComboRow(string label, Choice[] items, string current, Action<string> set)
     {
         Lbl(label);
         var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(CX, _y), Width = 250 };
         c.Items.AddRange(items);
-        c.SelectedItem = items.FirstOrDefault(i => string.Equals(i, current, StringComparison.OrdinalIgnoreCase)) ?? (items.Length > 0 ? items[0] : null);
-        c.SelectedIndexChanged += (_, _) => { if (!_loading && c.SelectedItem is string s) { set(s); SaveCfg(); } };
+        c.SelectedItem = items.FirstOrDefault(i => string.Equals(i.Value, current, StringComparison.OrdinalIgnoreCase))
+                         ?? (items.Length > 0 ? items[0] : null);
+        c.SelectedIndexChanged += (_, _) => { if (!_loading && c.SelectedItem is Choice choice) { set(choice.Value); SaveCfg(); } };
         _panel.Controls.Add(c);
         _y += ROW;
         return c;
@@ -154,17 +173,20 @@ public sealed class SettingsForm : Form
     // ── Gruppen ───────────────────────────────────────────────────────────
     private void BuildSourceTarget()
     {
-        Header("Quelle / Ziel & Modus");
+        Header("来源 / 目标与模式");
         _displays = MirrorEngine.EnumerateDisplays();
         var names = DisplayNames();
 
         // Quellen-Modus: ganzer Monitor (Desktop Duplication) ODER ein Fenster (Windows.Graphics.Capture).
-        _modeCombo = ComboRow("Quellen-Modus", new[] { "monitor", "window" }, _cfg.ResolveCaptureMode(),
+        _modeCombo = ComboRow("采集模式", Choices(
+                                  ("monitor", "整屏采集（monitor）"),
+                                  ("window", "单个窗口（window）")),
+                              _cfg.ResolveCaptureMode(),
                               s => _cfg.CaptureMode = s);
-        Note("monitor = ganzer Bildschirm  ·  window = nur EIN Fenster / Vollbild-App");
-        Note("(Fenster-Modus zeigt beim Raustaben NICHT deinen Desktop — sicherer.)");
+        Note("monitor = 整个桌面  ·  window = 仅采集一个窗口或全屏应用");
+        Note("（窗口模式在切到后台时不会露出桌面，更安全。）");
 
-        Lbl("Quell-Monitor  (Modus „monitor\")");
+        Lbl("来源显示器（仅 monitor 模式）");
         _srcCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(CX, _y), Width = 330 };
         _srcCombo.Items.AddRange(names);
         int siSel = FindByIdentity(_cfg.SourceKey, _cfg.SourceLabel, _cfg.SourceDisplay);
@@ -175,7 +197,7 @@ public sealed class SettingsForm : Form
 
         // Fenster-Quelle (Modus „window") — identitäts-stabil über Exe + Titel, wie die Monitor-Auswahl.
         _windows = WindowEnum.List();
-        Lbl("Fenster  (Modus „window\")");
+        Lbl("来源窗口（仅 window 模式）");
         _winCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(CX, _y), Width = 330 };
         _winCombo.Items.AddRange(_windows.Select(w => w.DisplayName).ToArray());
         int wiSel = FindWindowIndex();
@@ -187,9 +209,9 @@ public sealed class SettingsForm : Form
         _panel.Controls.Add(winRefresh);
         _y += ROW;
         if (wiSel < 0 && HasWindowIdentity())
-            Note($"⚠ Gespeichertes Fenster \"{WindowLabel()}\" aktuell nicht offen (Auswahl bleibt gespeichert).");
+            Note($"⚠ 已保存的窗口“{WindowLabel()}”当前未打开（选择仍会保留）。");
 
-        Lbl("Ziel-Monitor");
+        Lbl("目标显示器");
         _dstCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(CX, _y), Width = 330 };
         _dstCombo.Items.AddRange(names);
         int diSel = FindByIdentity(_cfg.TargetKey, _cfg.TargetLabel, _cfg.TargetDisplay);
@@ -203,109 +225,82 @@ public sealed class SettingsForm : Form
 
         // Hinweis, falls eine gespeicherte Auswahl gerade nicht verbunden ist (bleibt gespeichert).
         if (siSel < 0 && HasIdentity(_cfg.SourceKey, _cfg.SourceLabel))
-            Note($"⚠ Gespeicherte Quelle \"{LabelOf(_cfg.SourceKey, _cfg.SourceLabel)}\" aktuell nicht verbunden.");
+            Note($"⚠ 已保存的来源“{LabelOf(_cfg.SourceKey, _cfg.SourceLabel)}”当前未连接。");
         if (diSel < 0 && HasIdentity(_cfg.TargetKey, _cfg.TargetLabel))
-            Note($"⚠ Gespeichertes Ziel \"{LabelOf(_cfg.TargetKey, _cfg.TargetLabel)}\" aktuell nicht verbunden.");
+            Note($"⚠ 已保存的目标“{LabelOf(_cfg.TargetKey, _cfg.TargetLabel)}”当前未连接。");
 
-        ComboRow("Layout-Modus", new[] { "fit", "stretch", "top_strip", "crop_region" }, _cfg.LayoutMode, s => _cfg.LayoutMode = s);
-        ComboRow("Ausgabe-Modus", new[] { "windowed", "borderless", "fullscreen_block", "exclusive" }, _cfg.ResolveOutputMode(), s => _cfg.OutputMode = s);
-        ComboRow("Bit-Tiefe", new[] { "8", "10" }, _cfg.OutputBitDepth.ToString(), s => _cfg.OutputBitDepth = int.TryParse(s, out var v) ? v : 10);
-        NumRow("Test-Fenster Breite", 320, 7680, _cfg.WindowWidth, 16, 0, v => _cfg.WindowWidth = (int)v);
-        NumRow("Test-Fenster Höhe", 240, 4320, _cfg.WindowHeight, 16, 0, v => _cfg.WindowHeight = (int)v);
-        Note("Struktur (Monitor/Modus/Bit-Tiefe/Fenster) wirkt erst nach Neustart.");
+        ComboRow("布局模式", Choices(
+                      ("fit", "完整适配（fit）"),
+                      ("stretch", "拉伸铺满（stretch）"),
+                      ("top_strip", "顶部条带（top_strip）"),
+                      ("crop_region", "自定义裁剪（crop_region）")),
+                  _cfg.LayoutMode, s => _cfg.LayoutMode = s);
+        ComboRow("输出模式", Choices(
+                      ("windowed", "窗口模式（windowed）"),
+                      ("borderless", "无边框全屏（borderless）"),
+                      ("fullscreen_block", "全屏并锁定鼠标（fullscreen_block）")),
+                  _cfg.ResolveOutputMode(), s => _cfg.OutputMode = s);
+        ComboRow("输出位深", Choices(("8", "8 位"), ("10", "10 位")),
+                  _cfg.OutputBitDepth.ToString(), s => _cfg.OutputBitDepth = int.TryParse(s, out var v) ? v : 10);
+        CheckRow("隐藏任务栏图标（托盘仍可使用）", _cfg.HideTaskbarIcon, v => _cfg.HideTaskbarIcon = v);
+        NumRow("测试窗口宽度", 320, 7680, _cfg.WindowWidth, 16, 0, v => _cfg.WindowWidth = (int)v);
+        NumRow("测试窗口高度", 240, 4320, _cfg.WindowHeight, 16, 0, v => _cfg.WindowHeight = (int)v);
+        Note("结构设置（显示器/模式/位深/窗口）需重启镜像后生效。");
+        Note("任务栏图标：镜像窗口在重启镜像后生效；设置窗口在重新打开后生效。");
     }
 
     private void BuildImage()
     {
-        Header("Bild / Tonemap");
-        CheckRow("Tonemap aktiv (HDR→SDR)", _cfg.TonemapEnabled, v => _cfg.TonemapEnabled = v);
-        ComboRow("Operator", new[] { "bt2390", "reinhard", "hable", "aces" }, _cfg.Operator, s => _cfg.Operator = s);
-        FloatRow("Belichtung (Stops)", -3f, 3f, _cfg.Exposure, "0.00", v => _cfg.Exposure = v);
-        FloatRow("Sättigung", 0f, 2f, _cfg.Saturation, "0.00", v => _cfg.Saturation = v);
-        FloatRow("Kontrast", 0f, 2f, _cfg.Contrast, "0.00", v => _cfg.Contrast = v);
-        FloatRow("Gamma", 0.3f, 3f, _cfg.Gamma, "0.00", v => _cfg.Gamma = v);
-        FloatRow("Weißpunkt (nits)", 80f, 400f, _cfg.TargetPaperwhite, "0", v => _cfg.TargetPaperwhite = v);
-        FloatRow("Quell-Spitze (nits)", 200f, 4000f, _cfg.SourcePeakNits, "0", v => _cfg.SourcePeakNits = v);
-        NumRow("Vertikal-Offset (px)", -2160, 2160, _cfg.ContentOffsetY, 2, 0, v => _cfg.ContentOffsetY = (int)v);
-        CheckRow("Mauszeiger anzeigen", _cfg.ShowCursor, v => _cfg.ShowCursor = v);
-        CheckRow("VSync", _cfg.Vsync, v => _cfg.Vsync = v);
-        CheckRow("Schlafmodus / Monitor-Abschaltung verhindern (während Spiegelung)",
+        Header("画面 / 色调映射");
+        CheckRow("启用色调映射（HDR → SDR）", _cfg.TonemapEnabled, v => _cfg.TonemapEnabled = v);
+        ComboRow("映射算子", Choices(
+                      ("bt2390", "BT.2390（bt2390）"),
+                      ("reinhard", "Reinhard（reinhard）"),
+                      ("hable", "Hable（hable）"),
+                      ("aces", "ACES（aces）")),
+                  _cfg.Operator, s => _cfg.Operator = s);
+        FloatRow("曝光（档）", -3f, 3f, _cfg.Exposure, "0.00", v => _cfg.Exposure = v);
+        FloatRow("饱和度", 0f, 2f, _cfg.Saturation, "0.00", v => _cfg.Saturation = v);
+        FloatRow("对比度", 0f, 2f, _cfg.Contrast, "0.00", v => _cfg.Contrast = v);
+        FloatRow("伽马", 0.3f, 3f, _cfg.Gamma, "0.00", v => _cfg.Gamma = v);
+        FloatRow("白点（nits）", 80f, 400f, _cfg.TargetPaperwhite, "0", v => _cfg.TargetPaperwhite = v);
+        FloatRow("来源峰值（nits）", 200f, 4000f, _cfg.SourcePeakNits, "0", v => _cfg.SourcePeakNits = v);
+        NumRow("垂直偏移（px）", -2160, 2160, _cfg.ContentOffsetY, 2, 0, v => _cfg.ContentOffsetY = (int)v);
+        CheckRow("显示鼠标指针", _cfg.ShowCursor, v => _cfg.ShowCursor = v);
+        CheckRow("垂直同步（VSync）", _cfg.Vsync, v => _cfg.Vsync = v);
+        CheckRow("镜像时阻止睡眠和关闭显示器",
                  _cfg.KeepAwake, v => _cfg.KeepAwake = v);
     }
 
     private void BuildCrop()
     {
-        Header("Crop (nur Layout-Modus crop_region)");
-        NumRow("Crop X (0..1)", 0m, 1m, (decimal)_cfg.CropX, 0.01m, 2, v => _cfg.CropX = (float)v);
-        NumRow("Crop Y (0..1)", 0m, 1m, (decimal)_cfg.CropY, 0.01m, 2, v => _cfg.CropY = (float)v);
-        NumRow("Crop Breite (0..1)", 0.01m, 1m, (decimal)_cfg.CropW, 0.01m, 2, v => _cfg.CropW = (float)v);
-        NumRow("Crop Höhe (0..1)", 0.01m, 1m, (decimal)_cfg.CropH, 0.01m, 2, v => _cfg.CropH = (float)v);
+        Header("裁剪（仅 crop_region 布局模式）");
+        NumRow("裁剪起点 X（0–1）", 0m, 1m, (decimal)_cfg.CropX, 0.01m, 2, v => _cfg.CropX = (float)v);
+        NumRow("裁剪起点 Y（0–1）", 0m, 1m, (decimal)_cfg.CropY, 0.01m, 2, v => _cfg.CropY = (float)v);
+        NumRow("裁剪宽度（0–1）", 0.01m, 1m, (decimal)_cfg.CropW, 0.01m, 2, v => _cfg.CropW = (float)v);
+        NumRow("裁剪高度（0–1）", 0.01m, 1m, (decimal)_cfg.CropH, 0.01m, 2, v => _cfg.CropH = (float)v);
     }
 
     private void BuildConnection()
     {
-        Header("Verbindung / Autostart");
-        Lbl("Agent-Bind");
-        var bind = new TextBox { Location = new Point(CX, _y), Width = 250, Text = _app.AgentBind };
-        bind.TextChanged += (_, _) => { if (!_loading) { _app.AgentBind = bind.Text.Trim(); SaveApp(); } };
-        _panel.Controls.Add(bind);
-        _y += ROW;
-        Note("\"+\" = vom Netz erreichbar  ·  \"localhost\" = nur lokal");
-        NumRow("Agent-Port", 1, 65535, _app.AgentPort, 1, 0, v => _app.AgentPort = (int)v, app: true);
-        CheckRow("HTTP-Agent aktiv (Cockpit-Fernsteuerung)", _app.AgentEnabled, v => _app.AgentEnabled = v, app: true);
-        CheckRow("Spiegelung beim App-Start automatisch beginnen", _app.AutostartMirror, v => _app.AutostartMirror = v, app: true);
-        var al = new CheckBox { Text = "App beim Windows-Login automatisch starten", Location = new Point(LX, _y), AutoSize = true, Checked = IsLoginAutostart() };
+        Header("启动选项");
+        CheckRow("应用启动时自动开始镜像", _app.AutostartMirror, v => _app.AutostartMirror = v, app: true);
+        var al = new CheckBox { Text = "登录 Windows 时自动启动本应用", Location = new Point(LX, _y), AutoSize = true, Checked = IsLoginAutostart() };
         al.CheckedChanged += (_, _) => { if (!_loading) SetLoginAutostart(al.Checked); };
         _panel.Controls.Add(al);
         _y += 28;
-        Note("Agent-/Bind-/Port-Änderungen wirken nach App-Neustart.");
+        Note("启动选项会即时保存；本离线版本不会启动任何网络服务。");
     }
 
-    // ── Über / Update ─────────────────────────────────────────────────────
+    // ── 关于 ──────────────────────────────────────────────────────────────
     private void BuildAbout()
     {
-        Header("Über");
+        Header("关于");
         Note($"{AppInfo.Name}  v{AppInfo.Version}");
         Note(AppInfo.Copyright);
 
-        var repo = new LinkLabel { Text = AppInfo.RepoUrl.Replace("https://", ""), Location = new Point(LX, _y), AutoSize = true };
-        repo.LinkClicked += (_, _) => OpenUrl(AppInfo.RepoUrl);
-        _panel.Controls.Add(repo);
-        _y += 26;
-        Note("Updates prüfst du unten über „↻ Auf Updates prüfen\".");
-    }
-
-    /// <summary>Großer Button unten: GitHub auf eine neuere Version prüfen und anbieten,
-    /// die Download-Seite zu öffnen.</summary>
-    private async void CheckForUpdates(Button btn)
-    {
-        var old = btn.Text;
-        btn.Enabled = false; btn.Text = "prüfe…";
-        var r = await UpdateCheck.CheckAsync();
-        btn.Enabled = true; btn.Text = old;
-        if (r is null)
-        {
-            MessageBox.Show(this, "Update-Prüfung fehlgeschlagen (offline?).", "RitschyMirror",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        else if (r.UpdateAvailable)
-        {
-            if (MessageBox.Show(this,
-                    $"Update {r.LatestVersion} ist verfügbar (du hast v{AppInfo.Version}).\n\nJetzt zur Download-Seite?",
-                    "RitschyMirror — Update", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                OpenUrl(r.Url);
-        }
-        else
-        {
-            MessageBox.Show(this, $"Du hast die neueste Version (v{AppInfo.Version}).", "RitschyMirror",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-    }
-
-    private static void OpenUrl(string url)
-    {
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
-        catch { }
+        Note($"原项目：{AppInfo.RepoUrl.Replace("https://", "")}");
+        Note("本版本为完全离线构建：不检查更新，不启动 HTTP 服务，不监听网络端口。");
     }
 
     // ── Displays ──────────────────────────────────────────────────────────
@@ -395,7 +390,7 @@ public sealed class SettingsForm : Form
         _cfg.WindowTitle = w.Title;
         _cfg.CaptureMode = "window";
         _loading = true;
-        _modeCombo.SelectedItem = "window";
+        SelectChoice(_modeCombo, "window");
         _loading = false;
         SaveCfg();
     }
@@ -426,6 +421,6 @@ public sealed class SettingsForm : Form
             if (on) k!.SetValue(RunValue, $"\"{Application.ExecutablePath}\"");
             else k!.DeleteValue(RunValue, throwOnMissingValue: false);
         }
-        catch (Exception ex) { _engine.Log("Login-Autostart setzen fehlgeschlagen: " + ex.Message); }
+        catch (Exception ex) { _engine.Log("设置登录自启动失败：" + ex.Message); }
     }
 }

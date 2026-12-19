@@ -4,16 +4,12 @@ using System.Text.Json.Serialization;
 namespace RitschyMirror;
 
 /// <summary>
-/// App-Ebene (app_settings.json) — bewusst GETRENNT von mirror_config.json (Render-Parameter),
-/// damit der Cockpit-WinRM-Fallback (der nur Render-Keys liest/schreibt) unberuehrt bleibt.
-/// Hier: HTTP-Steuer-Agent (Bind/Port) + Autostart.
+/// App-Ebene (app_settings.json) — getrennt von mirror_config.json (Render-Parameter).
+/// Offline-Build: nur noch der automatische Spiegel-Start. Alte agent_*-Felder in
+/// bestehenden Dateien werden beim Lesen ignoriert und nie verwendet.
 /// </summary>
 public sealed class AppSettings
 {
-    // Agent-Bind: "localhost" (nur lokal) oder "+"/"0.0.0.0" (vom Netzwerk erreichbar → Cockpit).
-    [JsonPropertyName("agent_bind")]    public string AgentBind { get; set; } = "+";
-    [JsonPropertyName("agent_port")]    public int AgentPort { get; set; } = 8788;
-    [JsonPropertyName("agent_enabled")] public bool AgentEnabled { get; set; } = true;
     // Spiegelung beim App-Start automatisch beginnen (sonst nur Tray-idle).
     [JsonPropertyName("autostart_mirror")] public bool AutostartMirror { get; set; } = false;
 

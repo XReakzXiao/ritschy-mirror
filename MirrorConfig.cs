@@ -64,9 +64,13 @@ public sealed class MirrorConfig
     [JsonPropertyName("source_label")]     public string SourceLabel { get; set; } = "";
     [JsonPropertyName("target_key")]       public string TargetKey { get; set; } = "";
     [JsonPropertyName("target_label")]     public string TargetLabel { get; set; } = "";
-    // output_mode: "windowed" | "borderless" | "fullscreen_block" (Maus-Sperre) | "exclusive".
+    // output_mode: "windowed" | "borderless" | "fullscreen_block" (Maus-Sperre).
     // Leer = aus dem alten `windowed`-Flag abgeleitet (Abwaerts-Kompatibilitaet).
     [JsonPropertyName("output_mode")]      public string OutputMode { get; set; } = "";
+    // Aufgabenleisten-Symbol ausblenden (Standard an): Das Spiegel-Fenster bleibt sichtbar,
+    // das Tray-Symbol bleibt erreichbar. Wirkt beim naechsten Render-Start; das Einstellungs-
+    // fenster selbst uebernimmt den Wert beim naechsten Oeffnen.
+    [JsonPropertyName("hide_taskbar_icon")] public bool HideTaskbarIcon { get; set; } = true;
     [JsonPropertyName("windowed")]         public bool Windowed { get; set; } = true;
     [JsonPropertyName("window_width")]     public int WindowWidth { get; set; } = 1280;
     [JsonPropertyName("window_height")]    public int WindowHeight { get; set; } = 720;
@@ -88,7 +92,11 @@ public sealed class MirrorConfig
     {
         var m = (OutputMode ?? "").Trim().ToLowerInvariant();
         if (m.Length == 0) return Windowed ? "windowed" : "borderless";
-        return m;
+        // "exclusive" wurde entfernt. Alte Konfigurationen sicher auf den naechstliegenden
+        // randlosen Vollbildmodus mit Maus-Sperre migrieren, statt ihn als ungueltig abzulehnen.
+        if (m == "exclusive") return "fullscreen_block";
+        if (m is "windowed" or "borderless" or "fullscreen_block") return m;
+        return Windowed ? "windowed" : "borderless";
     }
 
     /// <summary>Effektiver Quellen-Modus: "window" oder (Default) "monitor".</summary>
@@ -106,7 +114,7 @@ public sealed class MirrorConfig
     {
         "output_bit_depth", "source_display", "target_display",
         "source_key", "source_label", "target_key", "target_label",
-        "output_mode", "windowed",
+        "output_mode", "hide_taskbar_icon", "windowed",
         "window_width", "window_height", "output_width", "output_height",
         "capture_mode", "window_exe", "window_title",
     };
@@ -129,7 +137,7 @@ public sealed class MirrorConfig
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[config] Lesefehler ({path}): {ex.Message} — nutze Defaults/letzten Stand.");
+            Console.Error.WriteLine($"[配置] 读取失败（{path}）：{ex.Message} — 将使用默认值/上次状态。");
             return new MirrorConfig();
         }
     }

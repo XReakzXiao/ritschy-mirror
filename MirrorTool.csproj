@@ -17,19 +17,24 @@
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
-    <AssemblyName>RitschyMirror</AssemblyName>
+    <AssemblyName>RitschyMirrorZHCN</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets\app.ico</ApplicationIcon>
     <Version>1.3.2</Version>
-    <Product>RitschyMirror</Product>
-    <Company>RitschyRigz</Company>
-    <Description>Screen Mirror Tool for capture cards (HDR-to-SDR tonemapping)</Description>
+    <Product>RitschyMirrorZHCN</Product>
+    <Company>RitschyMirrorZHCN Contributors</Company>
+    <Description>RitschyMirrorZHCN — 完全离线的中文屏幕镜像工具，支持 HDR 到 SDR 色调映射</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
     <PackageReference Include="Vortice.DXGI" Version="3.6.2" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.6.2" />
+  </ItemGroup>
+
+  <!-- Offline fork: do not even generate a global using for HTTP APIs. -->
+  <ItemGroup>
+    <Using Remove="System.Net.Http" />
   </ItemGroup>
 
   <ItemGroup>
@@ -49,10 +54,6 @@
     </EmbeddedResource>
     <EmbeddedResource Include="assets\app_off.ico">
       <LogicalName>app_off.ico</LogicalName>
-    </EmbeddedResource>
-    <!-- OBS-/Browser-Steuer-Dock, vom HTTP-Agent unter / und /dock ausgeliefert. -->
-    <EmbeddedResource Include="web\dock.html">
-      <LogicalName>dock.html</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 

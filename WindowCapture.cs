@@ -26,8 +26,8 @@ namespace RitschyMirror;
 public sealed class WindowCapture : ICaptureSource
 {
     private readonly ID3D11Device _device;
-    private readonly IDirect3DDevice _d3dDevice;   // WinRT-Sicht auf dasselbe D3D11-Device
-    private readonly GraphicsCaptureItem _item;
+    private readonly IDirect3DDevice _d3dDevice = null!;   // WinRT-Sicht auf dasselbe D3D11-Device
+    private readonly GraphicsCaptureItem _item = null!;
 
     private Direct3D11CaptureFramePool? _framePool;
     private GraphicsCaptureSession? _session;
@@ -57,10 +57,20 @@ public sealed class WindowCapture : ICaptureSource
         _device = device;
         InputIsHdr = inputIsHdr;
         _showCursor = showCursor;
-        _d3dDevice = CreateDirect3DDevice(device);
-        _item = CreateItemForWindow(hwnd);
-        _item.Closed += (_, _) => _sourceLost = true;
-        StartSession();
+        // Auch hier gilt: wirft CreateItemForWindow/StartCapture, muss die bereits erzeugte
+        // WinRT-/WGC-Session sofort wieder abgebaut werden, bevor der Supervisor neu startet.
+        try
+        {
+            _d3dDevice = CreateDirect3DDevice(device);
+            _item = CreateItemForWindow(hwnd);
+            _item.Closed += (_, _) => _sourceLost = true;
+            StartSession();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     private void StartSession()
@@ -102,7 +112,7 @@ public sealed class WindowCapture : ICaptureSource
     public bool TryAcquire(ID3D11DeviceContext ctx, int timeoutMs = 16)
     {
         if (_sourceLost)
-            throw new InvalidOperationException("Aufnahme-Fenster wurde geschlossen");
+            throw new InvalidOperationException("采集窗口已关闭");
 
         var pool = _framePool;
         if (pool is null) return false;
@@ -183,9 +193,12 @@ public sealed class WindowCapture : ICaptureSource
         StopSession();
         _srv?.Dispose();
         _copyTex?.Dispose();
-        // _d3dDevice (WinRT-Wrapper) + _item werden vom GC/CsWinRT freigegeben; das eigentliche
-        // ID3D11Device besitzt die Engine und entsorgt es selbst.
-        (_d3dDevice as IDisposable)?.Dispose();
+        _srv = null;
+        _copyTex = null;
+        // _item und _d3dDevice werden von CsWinRT/WinRT freigegeben; das eigentliche ID3D11Device
+        // besitzt die Engine und entsorgt es selbst. Wichtig ist hier vor allem, Session und
+        // Frame-Pool deterministisch zu stoppen, bevor ein Reinit sie erneut oeffnet.
+        try { (_d3dDevice as IDisposable)?.Dispose(); } catch { }
     }
 
     // ── WGC-/WinRT-Interop ────────────────────────────────────────────────────────

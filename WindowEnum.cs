@@ -3,7 +3,7 @@ using System.Text;
 
 namespace RitschyMirror;
 
-/// <summary>Ein aufnehmbares Top-Level-Fenster (für GUI-/Dock-Picker + Agent /windows).</summary>
+/// <summary>Ein aufnehmbares Top-Level-Fenster für die lokale GUI-Fensterauswahl.</summary>
 public sealed class WindowInfo
 {
     public IntPtr Hwnd { get; set; }
@@ -55,12 +55,12 @@ public static class WindowEnum
     public static (IntPtr hwnd, string error) Resolve(string exe, string title)
     {
         var wins = List();
-        if (wins.Count == 0) return (IntPtr.Zero, "Keine aufnehmbaren Fenster gefunden");
+        if (wins.Count == 0) return (IntPtr.Zero, "未找到可采集的窗口");
 
         bool hasExe = !string.IsNullOrWhiteSpace(exe);
         bool hasTitle = !string.IsNullOrWhiteSpace(title);
         if (!hasExe && !hasTitle)
-            return (IntPtr.Zero, "Kein Fenster ausgewählt");
+            return (IntPtr.Zero, "未选择窗口");
 
         if (hasExe)
         {
@@ -83,7 +83,7 @@ public static class WindowEnum
         }
 
         string what = hasTitle ? title : exe;
-        return (IntPtr.Zero, $"Fenster '{what}' nicht gefunden (läuft die Anwendung?)");
+        return (IntPtr.Zero, $"未找到窗口“{what}”（应用是否正在运行？）");
     }
 
     // ── Filter: ist das ein „echtes", aufnehmbares App-Fenster? ───────────────────
@@ -111,7 +111,7 @@ public static class WindowEnum
         title = sb.ToString().Trim();
         if (title.Length == 0) return false;
 
-        // Prozess ermitteln; eigenen Prozess (RitschyMirror) ausschließen.
+        // Prozess ermitteln; eigenen Prozess (RitschyMirrorZHCN) ausschließen.
         GetWindowThreadProcessId(hWnd, out uint wpid);
         if (wpid == 0 || wpid == ownPid) return false;
         pid = (int)wpid;
