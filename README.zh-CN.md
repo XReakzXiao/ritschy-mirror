@@ -19,12 +19,12 @@
 
 为了减小下载体积，Release 附件使用 **7-Zip 的 `.7z` 高压缩格式**。Windows 资源管理器不能直接打开 `.7z`，请先安装免费的 [7-Zip](https://www.7-zip.org/)（或使用 WinRAR、Bandizip 等能解压 7z 的软件）。
 
-| Release 附件 | 大小 | 压缩包 SHA-256 | 解压后怎么用 |
-|---|---:|---|---|
-| `RitschyMirrorZHCN-Setup-1.3.2.7z` | 38,061,960 字节（约 36.3 MiB） | `a6c6f30e900dde85581c539b6b7886677039b8e1b1c02e1a6c07d047b7842737` | 用 7-Zip 解压得到 `RitschyMirrorZHCN-Setup-1.3.2.exe`（中文安装包），双击它按当前用户安装，保留已有配置。 |
-| `RitschyMirrorZHCN-1.3.2-portable.7z` | 35,830,872 字节（约 34.2 MiB） | `9bd49a15ebaeb4b415363f0df240d4a10e9ccf64cfe10ce5b244c2e5892471cb` | 用 7-Zip 解压到普通文件夹，运行其中的 `RitschyMirrorZHCN.exe`，无需安装。 |
+| 解压后怎么用 |
 
-以上 SHA-256 是 Release 中 `.7z` 压缩包的校验值，不是解压后 exe 的哈希。首次安装建议退出旧版 RitschyMirror 后再运行解压出的 Setup；启动后默认藏在系统托盘，右键托盘图标即可开始/停止镜像或打开中文设置。
+| `RitschyMirrorZHCN-Setup-x.x.x.7z` | 用 7-Zip 解压得到 `RitschyMirrorZHCN-Setup-x.x.x.exe`（中文安装包），双击它按当前用户安装，保留已有配置。 |
+| `RitschyMirrorZHCN-x.x.x-portable.7z` |  用 7-Zip 解压到普通文件夹，运行其中的 `RitschyMirrorZHCN.exe`，无需安装。 |
+
+首次安装建议退出旧版 RitschyMirror 后再运行解压出的 Setup；启动后默认藏在系统托盘，右键托盘图标即可开始/停止镜像或打开中文设置。
 
 ## 本次修复
 
