@@ -15,8 +15,15 @@ internal static class Program
     private const string MutexName = "RitschyMirrorZHCN.Offline.SingleInstance.Mutex";
 
     [STAThread]
-    private static void Main()
+    private static int Main(string[] args)
     {
+        // Unsichtbarer, separates Watchdog-Prozess fuer das opt-in GPU-RealTime-Experiment.
+        // Muss VOR dem Single-Instance-Mutex laufen, damit er als eigene Instanz starten darf.
+        if (args.Length >= 2 && args[0] == "--gpu-realtime-watchdog")
+            return GpuRealtimeWatchdog.Run(args);
+        if (args.Length >= 3 && args[0] == "--restart-after-exit")
+            return AppRestartHelper.Run(args);
+
         // Single-Instance: läuft schon eine Kopie, bitten wir sie nur, die Einstellungen
         // zu öffnen, und beenden uns. Verhindert doppelte Tray-Icons und Mirror-Sessions.
         using var mutex = new Mutex(initiallyOwned: false, MutexName, out _);
@@ -28,7 +35,7 @@ internal static class Program
         if (!ownsMutex)
         {
             try { EventWaitHandle.OpenExisting(ShowSettingsEvent).Set(); } catch { }
-            return;
+            return 0;
         }
 
         // Per-Monitor-V2 programmatisch (zuverlaessiger als Manifest bei .NET) —
@@ -39,5 +46,6 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         try { Application.Run(new TrayContext(Environment.GetCommandLineArgs())); }
         finally { try { mutex.ReleaseMutex(); } catch { } }
+        return 0;
     }
 }

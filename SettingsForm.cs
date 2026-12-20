@@ -6,9 +6,11 @@ namespace RitschyMirror;
 
 /// <summary>
 /// Lokale Einstellungs-GUI — dieselben Parameter, die sonst remote ueber das Cockpit
-/// gestellt werden. Schreibt live in mirror_config.json (Engine laedt LIVE-Keys sofort
-/// nach); Struktur-Aenderungen (Display/Modus/Bit-Tiefe) brauchen einen Render-Neustart.
-/// App-Ebene (Agent/Autostart) geht in app_settings.json.
+/// gestellt werden. Alle Aenderungen sind ein lokaler Entwurf und werden erst beim
+/// Speichern ueber die unteren Buttons/Fensterschliessen persistiert. Die Dateien werden
+/// NICHT mehr in die laufende Session hot-reloaded: sie gelten erst nach Neustart der
+/// gesamten Software. Nach dem Speichern fragt die Oberflaeche, ob sofort neu gestartet
+/// werden soll; bei "Nein" laeuft die alte Session unveraendert weiter.
 ///
 /// Layout bewusst MANUELL (Location/Size, scrollbares Panel) — verschachtelte
 /// AutoSize-Container (FlowLayout→GroupBox→TableLayout) kollabierten auf Hoehe 0.
@@ -22,8 +24,13 @@ public sealed class SettingsForm : Form
     private readonly MirrorEngine _engine;
     private readonly string _appSettingsPath;
     private readonly AppSettings _app;
+    private readonly Action _restartApplication;
     private MirrorConfig _cfg;
     private bool _loading;
+    private bool _dirty;
+    private bool _allowClose;
+    private bool _restarting;
+    private bool _loginAutostart;
 
     private readonly Panel _panel;
     private int _y = 12;
@@ -34,11 +41,17 @@ public sealed class SettingsForm : Form
 
     private const StringComparison OIC = StringComparison.OrdinalIgnoreCase;
 
-    public SettingsForm(MirrorEngine engine, string appSettingsPath, AppSettings app)
+    public SettingsForm(MirrorEngine engine, string appSettingsPath, AppSettings app, Action restartApplication)
     {
-        _engine = engine; _appSettingsPath = appSettingsPath; _app = app;
+        _engine = engine; _appSettingsPath = appSettingsPath; _restartApplication = restartApplication;
+        // Entwurf: die vom Tray gehaltene AppSettings-Instanz darf sich erst bei Uebernahme aendern.
+        _app = new AppSettings { AutostartMirror = app.AutostartMirror };
+        _loginAutostart = IsLoginAutostart();
         _cfg = MirrorConfig.Load(engine.ConfigPath);
         _cfg.OutputMode = _cfg.ResolveOutputMode();  // legacy "exclusive" -> fullscreen_block
+        _cfg.RenderScale = _cfg.ResolveRenderScale();
+        _cfg.MaxFps = _cfg.ResolveMaxFps();
+        _cfg.PriorityMode = _cfg.ResolvePriorityMode();
 
         Text = $"{AppInfo.Name} — 设置  v{AppInfo.Version}";
         Icon = AppIcon.Load(small: false);
@@ -60,15 +73,20 @@ public sealed class SettingsForm : Form
         _loading = true;
         BuildSourceTarget();
         BuildImage();
+        BuildPerformance();
         BuildCrop();
         BuildConnection();
         BuildAbout();
         _loading = false;
 
-        var start = new Button { Text = "开始 / 停止", Location = new Point(12, 9), Width = 150, Height = 30 };
-        start.Click += (_, _) => { if (_engine.IsRunning) _engine.Stop(); else StartWithCheck(); };
-        var restart = new Button { Text = "重启（结构设置）", Location = new Point(168, 9), Width = 190, Height = 30 };
-        restart.Click += (_, _) => { _engine.Stop(); StartWithCheck(); };
+        var start = new Button { Text = "开始 / 停止", Location = new Point(12, 9), Width = 135, Height = 30 };
+        start.Click += (_, _) =>
+        {
+            if (!HandlePendingBeforeAction()) return;
+            if (_engine.IsRunning) _engine.Stop(); else StartWithCheck();
+        };
+        var restart = new Button { Text = "重启软件（应用设置）", Location = new Point(153, 9), Width = 190, Height = 30 };
+        restart.Click += (_, _) => RequestSoftwareRestart();
         var close = new Button { Text = "关闭", Location = new Point(496, 9), Width = 112, Height = 30 };
         close.Click += (_, _) => Close();
         bottom.Controls.AddRange(new Control[] { start, restart, close });
@@ -88,8 +106,105 @@ public sealed class SettingsForm : Form
     }
 
     // ── Persistenz ────────────────────────────────────────────────────────
-    private void SaveCfg() { if (_loading) return; try { _cfg.Save(_engine.ConfigPath); } catch { } }
-    private void SaveApp() { if (_loading) return; _app.Save(_appSettingsPath); }
+    private void SaveCfg() => MarkDirty();
+    private void SaveApp() => MarkDirty();
+
+    private void MarkDirty()
+    {
+        if (_loading || _dirty) return;
+        _dirty = true;
+        UpdateTitle();
+    }
+
+    private void UpdateTitle()
+    {
+        Text = $"{AppInfo.Name} — 设置  v{AppInfo.Version}";
+        if (_dirty) Text += "  *（待保存：重启软件后生效）";
+        else if (File.Exists(_engine.ConfigPath)) Text += "  （已保存：下次启动生效）";
+    }
+
+    /// <summary>Speichert den Entwurf; die laufende Session wird wegen deaktiviertem Hot-Reload
+    /// erst nach einem echten Software-Neustart geaendert. Rueckgabe false = Speicherfehler.</summary>
+    private bool PersistDraft()
+    {
+        try
+        {
+            _cfg.Save(_engine.ConfigPath);
+            _app.Save(_appSettingsPath);
+            if (_loginAutostart != IsLoginAutostart()) ApplyLoginAutostart(_loginAutostart);
+            _dirty = false;
+            UpdateTitle();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "保存设置失败：" + ex.Message + "\r\n本次不会应用任何新设置。", AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+    }
+
+    /// <summary>Speichert und fragt nach einem Neustart der GESAMTEN Software.
+    /// true = Neustart wurde gerade angestossen. false = kein Neustart (bei "Nein" bleibt die
+    /// alte laufende Session unveraendert; der gespeicherte Entwurf gilt beim naechsten Start).</summary>
+    private bool SaveAndAskRestart()
+    {
+        if (!PersistDraft()) return false;
+        var r = MessageBox.Show(this,
+            "所有设置已保存。\r\n\r\n这些修改需要重启整个 RitschyMirrorZHCN 软件后才会生效。\r\n是否立即重启软件？\r\n\r\n【是】立即退出当前软件并重新启动，应用新设置。\r\n【否】本次不应用：继续使用当前运行中的旧设置；下次启动软件时自动应用。",
+            "需要重启软件", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (r != DialogResult.Yes) return false;
+        TriggerRestart();
+        return true;
+    }
+
+    private void TriggerRestart()
+    {
+        if (_restarting) return;
+        _restarting = true;
+        _allowClose = true;
+        Close();
+        try { _restartApplication(); }
+        catch (Exception ex)
+        {
+            _restarting = false;
+            MessageBox.Show(this, "立即重启失败：" + ex.Message + "\r\n设置已保存，请手动退出并重新打开软件。", AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    /// <summary>Behandelt die unteren Aktionsbuttons bei ausstehendem Entwurf gleichartig.
+    /// Rueckgabe true = mit der alten/aktuellen Session fortfahren; false = Neustart laeuft.</summary>
+    private bool HandlePendingBeforeAction()
+    {
+        if (!_dirty) return true;
+        return !SaveAndAskRestart();
+    }
+
+    private void RequestSoftwareRestart()
+    {
+        if (_dirty)
+        {
+            SaveAndAskRestart();
+            return;
+        }
+        var r = MessageBox.Show(this,
+            "是否立即重启整个 RitschyMirrorZHCN 软件？\r\n\r\n当前镜像会先正常停止，新进程会重新加载已保存的设置。",
+            "重启软件", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (r == DialogResult.Yes) TriggerRestart();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (_dirty && !_allowClose)
+        {
+            e.Cancel = true;
+            if (SaveAndAskRestart()) return;
+            // Auch bei "Nein" wurde der Entwurf gespeichert; Fenster schliessen, Session bleibt alt.
+            _allowClose = true;
+            BeginInvoke((Action)Close);
+            return;
+        }
+        base.OnFormClosing(e);
+    }
 
     // ── Layout-Helfer (manuell, y-Cursor) ────────────────────────────────
     private void Header(string text)
@@ -245,8 +360,8 @@ public sealed class SettingsForm : Form
         CheckRow("隐藏任务栏图标（托盘仍可使用）", _cfg.HideTaskbarIcon, v => _cfg.HideTaskbarIcon = v);
         NumRow("测试窗口宽度", 320, 7680, _cfg.WindowWidth, 16, 0, v => _cfg.WindowWidth = (int)v);
         NumRow("测试窗口高度", 240, 4320, _cfg.WindowHeight, 16, 0, v => _cfg.WindowHeight = (int)v);
-        Note("结构设置（显示器/模式/位深/窗口）需重启镜像后生效。");
-        Note("任务栏图标：镜像窗口在重启镜像后生效；设置窗口在重新打开后生效。");
+        Note("所有设置保存后需重启整个软件才生效，正在运行的镜像本次保持旧设置。");
+        Note("底部按钮/关闭窗口时若已修改设置，会询问是否立即重启软件。");
     }
 
     private void BuildImage()
@@ -272,6 +387,38 @@ public sealed class SettingsForm : Form
                  _cfg.KeepAwake, v => _cfg.KeepAwake = v);
     }
 
+    private void BuildPerformance()
+    {
+        Header("性能优化（CPU / GPU 竞争时）");
+        ComboRow("镜像渲染分辨率", Choices(
+                      ("100", "100% — 原始清晰度"),
+                      ("85", "85% — 均衡"),
+                      ("75", "75% — 性能优先（1.3.3 默认推荐）"),
+                      ("50", "50% — 极速 / 最低 GPU 负载")),
+                  _cfg.RenderScale.ToString(), s => _cfg.RenderScale = int.TryParse(s, out var v) ? v : 75);
+        ComboRow("最大镜像帧率", Choices(
+                      ("0", "跟随 VSync（不额外限帧）"),
+                      ("120", "120 FPS"),
+                      ("90", "90 FPS"),
+                      ("60", "60 FPS（默认推荐）"),
+                      ("45", "45 FPS — 省资源"),
+                      ("40", "40 FPS — 高负载稳定"),
+                      ("30", "30 FPS — 最低 CPU/GPU 负载")),
+                  _cfg.MaxFps.ToString(), s => _cfg.MaxFps = int.TryParse(s, out var v) ? v : 60);
+        ComboRow("CPU / GPU 调度优先级", Choices(
+                      ("normal", "正常 — 与普通程序相同"),
+                      ("above_normal", "较高 — 温和优先"),
+                      ("high", "高 — 1.3.3 默认（镜像优先）")),
+                  _cfg.ResolvePriorityMode(), s => _cfg.PriorityMode = s);
+        CheckRow("GPU高负载时自动降到40 FPS保平滑", _cfg.AdaptivePacing, v => _cfg.AdaptivePacing = v);
+        CheckRow("非阻塞Present（防游戏满载卡死呈现）", _cfg.NonBlockingPresent, v => _cfg.NonBlockingPresent = v);
+        CheckRow("实验：GPU调度RealTime（仅GPU；独立看门狗，异常自动回退）", _cfg.GpuRealtimeExperiment, v => _cfg.GpuRealtimeExperiment = v);
+        Note("降低渲染分辨率只减少镜像输出的像素填充/显存开销，采集仍是来源的原始分辨率。");
+        Note("High不设CPU RealTime；本版GPU RealTime默认开，异常自动回退，可在本页关闭。");
+        Note("固定节拍；GPU压力自动降40档；非阻塞Present暂不可呈现时重试同一帧（不重绘）。");
+        Note("渲染分辨率、优先级、帧率等全部设置都在重启整个软件后生效，本次不热更新。");
+    }
+
     private void BuildCrop()
     {
         Header("裁剪（仅 crop_region 布局模式）");
@@ -289,7 +436,7 @@ public sealed class SettingsForm : Form
         al.CheckedChanged += (_, _) => { if (!_loading) SetLoginAutostart(al.Checked); };
         _panel.Controls.Add(al);
         _y += 28;
-        Note("启动选项会即时保存；本离线版本不会启动任何网络服务。");
+        Note("启动选项与其他设置一起保存，重启软件后生效；本离线版本不会启动任何网络服务。");
     }
 
     // ── 关于 ──────────────────────────────────────────────────────────────
@@ -414,6 +561,13 @@ public sealed class SettingsForm : Form
     }
 
     private void SetLoginAutostart(bool on)
+    {
+        if (_loading) return;
+        _loginAutostart = on;
+        MarkDirty();
+    }
+
+    private void ApplyLoginAutostart(bool on)
     {
         try
         {

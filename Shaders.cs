@@ -134,5 +134,6 @@ float4 PSCursor(VSOut i) : SV_Target
 {
     return Src.Sample(Smp, i.uv);
 }
+
 ";
 }

@@ -43,6 +43,27 @@ public sealed class MirrorConfig
     // Default an; live umschaltbar (wirkt sofort am laufenden Mirror).
     [JsonPropertyName("keep_awake")]       public bool KeepAwake { get; set; } = true;
 
+    // ── Leistung (GPU/CPU unter Last) ────────────────────────────────────
+    // render_scale: Prozent der Ausgabefenster-Aufloesung fuer den teuren Shader-Pass.
+    // Die Capture bleibt nativ; DXGI skaliert das Ergebnis auf das Zielfenster.
+    [JsonPropertyName("render_scale")]     public int RenderScale { get; set; } = 75;
+    // 0 = nur VSync/Display-Takt, >0 = zusaetzliche Obergrenze in Bildern/Sekunde (live).
+    [JsonPropertyName("max_fps")]          public int MaxFps { get; set; } = 60;
+    // Bei anhaltendem GPU-Druck (Present dauerhaft teuer) automatisch auf ein stabiles
+    // 40-FPS-Ziel zurueckschalten; gilt bis zum naechsten Session-Neustart.
+    [JsonPropertyName("adaptive_pacing")]  public bool AdaptivePacing { get; set; } = true;
+    // Nicht blockierendes Present (DXGI_PRESENT_DO_NOT_WAIT). Verhindert, dass ein von
+    // GPU-Konkurrenz belegter Present-Aufruf den Renderthread 0.1-3s blockiert; bei
+    // "WasStillDrawing" wird der bereits gezeichnete Backbuffer beim naechsten Takt erneut
+    // Presentet. Abschaltbar fuer altes blockierendes Verhalten.
+    [JsonPropertyName("nonblocking_present")] public bool NonBlockingPresent { get; set; } = true;
+    // Experimentell, default AUS: GPU-Schedulingklasse RealTime nur fuer diesen Prozess.
+    // Nur zusammen mit priority_mode=high; CPU bleibt High/TimeCritical wie bisher. Externer
+    // Watchdog + automatischer Fallback auf High bei Heartbeat-/Stall-/Skip-Problemen.
+    [JsonPropertyName("gpu_realtime_experiment")] public bool GpuRealtimeExperiment { get; set; } = true;
+    // "normal" | "above_normal" | "high" (Default in 1.3.3) — bewusst kein Realtime-Prozess.
+    [JsonPropertyName("priority_mode")]    public string PriorityMode { get; set; } = "high";
+
     // ── Quelle: ganzer Monitor ODER ein Fenster (Neustart noetig) ────────
     // capture_mode: "monitor" (ganzer Bildschirm via Desktop Duplication, Default) |
     //               "window"  (ein Fenster / eine Vollbild-App via Windows.Graphics.Capture).
@@ -87,6 +108,14 @@ public sealed class MirrorConfig
         _          => 0, // bt2390 (Default)
     };
 
+    public int ResolveRenderScale() => Math.Clamp(RenderScale, 25, 100);
+    public int ResolveMaxFps() => MaxFps <= 0 ? 0 : Math.Clamp(MaxFps, 15, 240);
+    public string ResolvePriorityMode()
+    {
+        var p = (PriorityMode ?? "").Trim().ToLowerInvariant();
+        return p is "normal" or "above_normal" or "high" ? p : "high";
+    }
+
     /// <summary>Effektiver Fenster-Modus — leeres output_mode faellt auf das alte windowed-Flag zurueck.</summary>
     public string ResolveOutputMode()
     {
@@ -109,12 +138,14 @@ public sealed class MirrorConfig
         "tonemap_enabled", "operator", "source_peak_nits", "target_paperwhite",
         "exposure", "saturation", "contrast", "gamma", "content_offset_y", "vsync",
         "layout_mode", "crop_x", "crop_y", "crop_w", "crop_h", "show_cursor", "keep_awake",
+        "max_fps", "adaptive_pacing", "nonblocking_present",
     };
     public static readonly HashSet<string> StructKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "output_bit_depth", "source_display", "target_display",
         "source_key", "source_label", "target_key", "target_label",
         "output_mode", "hide_taskbar_icon", "windowed",
+        "render_scale", "priority_mode",
         "window_width", "window_height", "output_width", "output_height",
         "capture_mode", "window_exe", "window_title",
     };

@@ -134,3 +134,5 @@ powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
 ## 许可
 
 原项目 MIT License © RitschyRigz；`RitschyMirrorZHCN` 中文离线分支保留原许可、版权声明与作者署名。
+
+> **如果卡顿**：请运行 `DEBUG工具` 文件夹里的 `启动记录-30分钟.cmd`；复现卡顿后按 `Q` 正常结束，然后把工具生成的 `测试记录-…zip` 上传到本项目的 [Issue](https://github.com/XReakzXiao/ritschy-mirror/issues)。

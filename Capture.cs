@@ -30,6 +30,10 @@ public sealed class DuplicationCapture : ICaptureSource
     public int Height { get; private set; }
     public bool InputIsHdr { get; private set; }
     public ID3D11ShaderResourceView? Srv => _srv;
+    // Zero-Copy wurde in 1.3.3 verworfen: das direkte Halten/Sampeln der DXGI-Quelltextur
+    // fuehrte bei echten Spielszenen zu weissen Flimmern und massiven Acquire-Timeouts.
+    // Die Kopie in eine eigene Textur + sofortiges ReleaseFrame ist die sichere Variante.
+    public bool PollsWithoutWaiting => false;
 
     public bool CursorVisible { get; private set; }
     public int CursorX { get; private set; }

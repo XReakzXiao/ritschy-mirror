@@ -42,6 +42,9 @@ public sealed class WindowCapture : ICaptureSource
     public int Height { get; private set; }
     public bool InputIsHdr { get; }
     public ID3D11ShaderResourceView? Srv => _srv;
+    // Siehe DuplicationCapture: Zero-Copy wurde wegen weissem Flimmern/Acquire-Timeouts
+    // in echten Spielszenen entfernt; Kopie + sofortige Freigabe ist die sichere Variante.
+    public bool PollsWithoutWaiting => true;
 
     // Fenster-Capture bäckt den Cursor (falls aktiv) bereits ins Frame → der separate Cursor-Pass
     // des Renderers entfällt hier (immer „nicht sichtbar"). Steuerung läuft über die WGC-Session.

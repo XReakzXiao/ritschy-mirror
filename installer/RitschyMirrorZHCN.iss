@@ -1,8 +1,9 @@
-﻿; ============================================================================
+; ============================================================================
 ;  RitschyMirrorZHCN - Inno Setup installer
-;  Offline Simplified-Chinese fork of RitschyMirror 1.3.2.
+;  Offline Simplified-Chinese fork of RitschyMirror (upgraded from upstream 1.3.2).
 ;
-;  Per-user installation, no administrator/UAC required:
+;  Installation under the current user's LocalAppData, but Setup AND the app
+;  require administrator elevation (UAC) per the 1.3.3 release requirement:
 ;    %LOCALAPPDATA%\Programs\RitschyMirrorZHCN
 ;  The application, templates and uninstaller live in one writable folder.
 ;  Installing or updating never overwrites an existing user configuration.
@@ -12,7 +13,7 @@
 ; ============================================================================
 
 #define MyAppName "RitschyMirrorZHCN"
-#define MyAppVersion "1.3.2"
+#define MyAppVersion "1.3.3"
 #define MyAppPublisher "RitschyMirrorZHCN Contributors"
 #define MyAppExeName "RitschyMirrorZHCN.exe"
 ; Project root relative to this .iss file (it lives in installer\).
@@ -35,8 +36,8 @@ DisableProgramGroupPage=yes
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 
-; Per-user install: lowest privileges, no UAC prompt.
-PrivilegesRequired=lowest
+; Both Setup.exe and the installed application start elevated (UAC).
+PrivilegesRequired=admin
 
 ; Self-contained win-x64 build only.
 ArchitecturesAllowed=x64compatible

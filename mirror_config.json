@@ -23,5 +23,11 @@
   "windowed": true,
   "window_width": 1280,
   "window_height": 720,
-  "vsync": true
+  "vsync": true,
+  "render_scale": 75,
+  "max_fps": 60,
+  "adaptive_pacing": true,
+  "nonblocking_present": true,
+  "gpu_realtime_experiment": true,
+  "priority_mode": "high"
 }

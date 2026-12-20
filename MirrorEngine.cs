@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -236,6 +237,8 @@ public sealed class MirrorEngine
         ICaptureSource capture = null!;
         Win32Window window = null!;
         Renderer renderer = null!;
+        PerformanceBoost? boost = null;
+        IntPtr pacerTimer = IntPtr.Zero;
         bool keepAwakeOn = false;
         try
         {
@@ -342,8 +345,12 @@ public sealed class MirrorEngine
             Log("步骤：创建窗口…");
                 window = new Win32Window(AppInfo.Name, x, y, outW, outH, borderless, cfg.HideTaskbarIcon);
             Log("步骤：创建渲染器/交换链…");
-            renderer = new Renderer(factory, device, context, window.Hwnd, outW, outH, cfg.OutputBitDepth);
-            Log($"采集 {capture.Width}x{capture.Height} HDR={capture.InputIsHdr} → 输出 {outW}x{outH}（{(cfg.OutputBitDepth >= 10 ? "10 位" : "8 位")}）");
+            int renderScale = cfg.ResolveRenderScale();
+            int renderW = Math.Max(1, (int)Math.Round(outW * renderScale / 100.0, MidpointRounding.AwayFromZero));
+            int renderH = Math.Max(1, (int)Math.Round(outH * renderScale / 100.0, MidpointRounding.AwayFromZero));
+            renderer = new Renderer(factory, device, context, window.Hwnd, renderW, renderH, cfg.OutputBitDepth);
+            Log($"采集 {capture.Width}x{capture.Height} HDR={capture.InputIsHdr} → 输出 {outW}x{outH}（{(cfg.OutputBitDepth >= 10 ? "10 位" : "8 位")}；"
+                + $"镜像渲染 {renderW}x{renderH}，{renderScale}%；帧率上限 {(cfg.ResolveMaxFps() > 0 ? cfg.ResolveMaxFps() + " FPS" : "跟随 VSync")}；优先级 {cfg.ResolvePriorityMode()}）。");
             Log(capture.InputIsHdr
                 ? $"来源为 HDR → 色调映射{(cfg.TonemapEnabled ? "已开启" : "已关闭")}（峰值 {cfg.SourcePeakNits:F0} nits，白点 {cfg.TargetPaperwhite:F0} nits）。"
                 : "来源为 SDR → 原样直通，不进行色调映射（source_peak_nits/target_paperwhite 在此模式下不起作用）。");
@@ -358,42 +365,86 @@ public sealed class MirrorEngine
             // Ab hier wird wirklich gespiegelt → optional Bildschirm/Schlaf blockieren (Auto-Freigabe
             // beim Stop). Live umschaltbar: keep_awake wird im Hot-Reload unten nachgezogen.
             if (cfg.KeepAwake) { KeepAwakeBegin(); keepAwakeOn = true; }
+            try { boost = PerformanceBoost.Apply(device, cfg.ResolvePriorityMode(), cfg.GpuRealtimeExperiment, Log); }
+            catch (Exception ex) { Log("性能：优先级设置失败（继续正常运行）：" + ex.Message); }
+            pacerTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
 
-            DateTime lastCfgWrite = SafeWriteTime();
             bool lastSrcHdr = capture.InputIsHdr;
             int frame = 0;
             long framesRendered = 0;
             var sessionResult = SessionResult.Stopped;  // sauberer Default: Fenster zu / Stop()
+            var sessionClock = Stopwatch.StartNew();
+            // Leichtgewichtige 5-Sekunden-Telemetrie: zeigt bei einer weiteren Meldung sofort,
+            // ob die Zeit in Acquire (Quelle), Render-Submission, Present (GPU/VSync) oder in
+            // zu wenigen Quellframes steckt. Keine Datei-I/O pro Frame.
+            long statWindowStart = Stopwatch.GetTimestamp();
+            long statAcquireTicks = 0, statRenderTicks = 0, statPresentTicks = 0;
+            long statMaxAcquire = 0, statMaxPresent = 0, statMaxGap = 0, lastFrameStart = 0;
+            long statSlowTicks = 0, statObservedTicks = 0;
+            long totalSlowTicks = 0, totalObservedTicks = 0;
+            int statFrames = 0, statNewFrames = 0, statRepeats = 0, statEmpty = 0, statStutters = 0, totalStutters = 0;
+            int statPresentSkips = 0, totalPresentSkips = 0;
+            long statSlow30Ticks = 0, totalSlow30Ticks = 0;
+            bool pathLogged = false;
+            int requestedFps = cfg.ResolveMaxFps();
+            int pacingFps = requestedFps;
+            int pressureFrames = 0;
+            double presentEwmaMs = -1;
+            bool adaptiveReduced = false;
+            bool presentPending = false;
+            void LogPerfWindow(bool force)
+            {
+                long now = Stopwatch.GetTimestamp();
+                double seconds = (now - statWindowStart) / (double)Stopwatch.Frequency;
+                if (!force && seconds < 5.0) return;
+                if (statFrames == 0) { statWindowStart = now; return; }
+                double msPerTick = 1000.0 / Stopwatch.Frequency;
+                double avgAcq = statNewFrames > 0 ? statAcquireTicks * msPerTick / statNewFrames : 0;
+                double avgRender = statFrames > 0 ? statRenderTicks * msPerTick / statFrames : 0;
+                double avgPresent = statFrames > 0 ? statPresentTicks * msPerTick / statFrames : 0;
+                double below48 = statObservedTicks > 0 ? statSlowTicks * 100.0 / statObservedTicks : 0;
+                double below30 = statObservedTicks > 0 ? statSlow30Ticks * 100.0 / statObservedTicks : 0;
+                double stuttersPerMin = statStutters * 60.0 / Math.Max(0.001, seconds);
+                bool lowTarget = pacingFps > 0 && pacingFps <= 40;
+                string verdict = lowTarget
+                    ? ((100 - below30) >= 95.0 && statFrames / Math.Max(0.001, seconds) >= 30.0 ? "高负载达标" : "未达标")
+                    : (below48 <= 5.0 && stuttersPerMin < 1.0 ? "达标" : "未达标");
+                Log($"性能指标（{seconds:F1} 秒，{verdict}，当前目标 {(pacingFps > 0 ? pacingFps + "FPS" : "跟随VSync")}）：输出 {statFrames} 帧 = {statFrames / Math.Max(0.001, seconds):F1} FPS；"
+                    + $"新画面 {statNewFrames} 帧、重复上一画面 {statRepeats} 帧、尚无新画面 {statEmpty} 次；"
+                    + $"非阻塞Present暂未接收而跳过 {statPresentSkips} 次；"
+                    + $"≥48FPS时间 {100 - below48:F1}%、≥30FPS时间 {100 - below30:F1}%；卡顿(间隔>33.3ms) {statStutters} 次 = {stuttersPerMin:F1} 次/分钟；"
+                    + $"最大间隔 {statMaxGap * msPerTick:F1} ms；"
+                    + $"平均 获取 {avgAcq:F2} / 渲染提交 {avgRender:F2} / Present {avgPresent:F2} ms，最大 获取 {statMaxAcquire * msPerTick:F1} / Present {statMaxPresent * msPerTick:F1} ms；"
+                    + "采集 安全拷贝快照（源帧已立即释放）。");
+                statWindowStart = now;
+                statAcquireTicks = statRenderTicks = statPresentTicks = 0;
+                statMaxAcquire = statMaxPresent = statMaxGap = 0;
+                statSlowTicks = statObservedTicks = 0;
+                statSlow30Ticks = 0;
+                statFrames = statNewFrames = statRepeats = statEmpty = statStutters = statPresentSkips = 0;
+            }
+            void CheckGpuRealtimeStall(double gapMs)
+            {
+                if (boost != null && boost.GpuRealtimeExperimentActive && gapMs > 750.0)
+                    boost.AbortGpuRealtime($"RealTime实验仍出现 {gapMs:F0}ms 输出停顿", Log);
+            }
+            void CheckGpuRealtimeSkipPressure()
+            {
+                if (boost != null && boost.GpuRealtimeExperimentActive && statPresentSkips >= 20)
+                    boost.AbortGpuRealtime("RealTime实验下Present连续被跳过20次，未能稳定呈现", Log);
+            }
 
             while (window.Running && !_stop)
             {
                 window.PumpMessages();
+                try { boost?.PulseGpuRealtime(Log); } catch { }
 
-                // Config-Hot-Reload (mtime-Polling). Nur LIVE-Parameter; Struktur braucht Restart.
-                if ((frame++ & 31) == 0)
-                {
-                    var t = SafeWriteTime();
-                    if (t != lastCfgWrite)
-                    {
-                        lastCfgWrite = t;
-                        var nc = MirrorConfig.Load(ConfigPath);
-                        cfg.TonemapEnabled = nc.TonemapEnabled; cfg.Operator = nc.Operator;
-                        cfg.SourcePeakNits = nc.SourcePeakNits; cfg.TargetPaperwhite = nc.TargetPaperwhite;
-                        cfg.Exposure = nc.Exposure; cfg.Saturation = nc.Saturation;
-                        cfg.Contrast = nc.Contrast; cfg.Gamma = nc.Gamma; cfg.ContentOffsetY = nc.ContentOffsetY;
-                        cfg.Vsync = nc.Vsync;
-                        cfg.LayoutMode = nc.LayoutMode;
-                        cfg.CropX = nc.CropX; cfg.CropY = nc.CropY; cfg.CropW = nc.CropW; cfg.CropH = nc.CropH;
-                        cfg.ShowCursor = nc.ShowCursor;
-                        cfg.KeepAwake = nc.KeepAwake;
-                        // Schlafmodus-Sperre live an/aus, ohne Render-Neustart.
-                        if (cfg.KeepAwake && !keepAwakeOn) { KeepAwakeBegin(); keepAwakeOn = true; }
-                        else if (!cfg.KeepAwake && keepAwakeOn) { KeepAwakeEnd(); keepAwakeOn = false; }
-                        // Quellseitige Live-Parameter (z.B. WGC-Cursor-Aufnahme im Fenster-Modus).
-                        capture.ApplyLiveConfig(cfg);
-                        Log("已重新加载配置（实时参数）。");
-                    }
-                }
+                // Einstellungen werden bewusst NICHT mehr in die laufende Session hot-reloaded.
+                // Die Settings-UI persistiert erst beim Speichern und fragt dann nach einem
+                // Neustart der gesamten Software. Bei "Nein" bleibt diese Session alt; der neue
+                // Entwurf wird ausschliesslich beim naechsten App-Start geladen. Dadurch kann
+                // eine gespeicherte, aber abgelehnte Aenderung die laufende Wiedergabe niemals
+                // mid-session veraendern (auch nicht MaxFPS/Prioritaet/Tonemapping).
 
                 // HDR am Monitor an/aus im Betrieb nachziehen (ca. alle 256 Frames). Ohne das rechnet
                 // der Shader nach einem Umschalten mit der falschen Quell-Kennlinie weiter: HDR-Quelle
@@ -410,7 +461,66 @@ public sealed class MirrorEngine
                     }
                 }
 
-                try { capture.TryAcquire(context); }
+                long frameStartTicks = Stopwatch.GetTimestamp();
+                if (presentPending)
+                {
+                    // Der zuletzt gezeichnete Backbuffer wartet noch auf Annahme durch DXGI.
+                    // Keinen neuen Frame zeichnen/kopieren: nur denselben Backbuffer erneut
+                    // nicht-blockierend Presenten, bis die GPU ihn annimmt. So bleibt der
+                    // Renderthread auch unter extremer GPU-Konkurrenz ansprechbar.
+                    long retryStartTicks = frameStartTicks;
+                    bool retried = renderer.Present(cfg.Vsync, true);
+                    long retryDoneTicks = Stopwatch.GetTimestamp();
+                    long retryTicks = retryDoneTicks - retryStartTicks;
+                    statPresentTicks += retryTicks;
+                    if (retryTicks > statMaxPresent) statMaxPresent = retryTicks;
+                    if (retried)
+                    {
+                        presentPending = false;
+                        framesRendered++;
+                        statFrames++;
+                        double retryMs = retryTicks * 1000.0 / Stopwatch.Frequency;
+                        presentEwmaMs = presentEwmaMs < 0 ? retryMs : presentEwmaMs * 0.75 + retryMs * 0.25;
+                        if (lastFrameStart != 0)
+                        {
+                            long gap = retryDoneTicks - lastFrameStart;
+                            if (gap > statMaxGap) statMaxGap = gap;
+                            statObservedTicks += gap;
+                            totalObservedTicks += gap;
+                            double gapMs = gap * 1000.0 / Stopwatch.Frequency;
+                            CheckGpuRealtimeStall(gapMs);
+                            if (gapMs > 1000.0 / 48.0) { statSlowTicks += gap; totalSlowTicks += gap; }
+                            if (gapMs > 1000.0 / 30.0) { statStutters++; totalStutters++; statSlow30Ticks += gap; totalSlow30Ticks += gap; }
+                        }
+                        lastFrameStart = retryDoneTicks;
+                    }
+                    else
+                    {
+                        statPresentSkips++;
+                        totalPresentSkips++;
+                        CheckGpuRealtimeSkipPressure();
+                        if (cfg.NonBlockingPresent && cfg.AdaptivePacing && requestedFps > 40 && !adaptiveReduced)
+                        {
+                            pressureFrames += 4;
+                            if (pressureFrames >= 8)
+                            {
+                                adaptiveReduced = true;
+                                pacingFps = 40;
+                                pressureFrames = 0;
+                                Log($"性能：非阻塞Present连续暂未接收（DO_NOT_WAIT跳过，GPU压力），自动把输出目标从 {requestedFps} 降到 40 FPS；本次会话保持，重启镜像恢复。");
+                            }
+                        }
+                    }
+                    PaceFrame(pacingFps, frameStartTicks, pacerTimer);
+                    LogPerfWindow(false);
+                    continue;
+                }
+                bool acquired;
+                // Nicht blockierend pollen: der Ausgabetakt bleibt fest (Default 60 Hz), auch
+                // wenn die Quelle gerade weniger neue Bilder liefert. Ist bereits ein Sicherheits-
+                // Snapshot vorhanden, wird dieser bei fehlendem neuen Bild wiederholt ausgegeben.
+                // Genau das entkoppelt die Bildausgabe von den ungleichmaessigen DWM/Spiel-Frames.
+                try { acquired = capture.TryAcquire(context, 0); }
                 catch (Exception ex)
                 {
                     // ACCESS_LOST o.ä. → erst schnelle Wiederherstellung der Quelle (transienter Fall).
@@ -426,14 +536,113 @@ public sealed class MirrorEngine
                     continue;  // frische Duplication → nächste Runde sauber neu acquiren
                 }
 
-                if (capture.Srv != null)
+                long acquireDoneTicks = Stopwatch.GetTimestamp();
+                if (capture.Srv is null)
                 {
-                    renderer.Render(capture, cfg);
-                    renderer.Present(cfg.Vsync);
-                    framesRendered++;
+                    // Noch kein erstes Bild: kurze Pause statt CPU-Spin. Sobald ein Snapshot da ist,
+                    // wird unten jeder Ausgabetakt gerendert (echtes Bild oder letztes Bild wiederholt).
+                    statEmpty++;
+                    if (acquired) statNewFrames++;
+                    Thread.Sleep(1);
+                    LogPerfWindow(false);
+                    continue;
                 }
+
+                if (acquired)
+                {
+                    statNewFrames++;
+                    long acquireTicks = acquireDoneTicks - frameStartTicks;
+                    statAcquireTicks += acquireTicks;
+                    if (acquireTicks > statMaxAcquire) statMaxAcquire = acquireTicks;
+                }
+                else statRepeats++;
+
+                long renderStartTicks = Stopwatch.GetTimestamp();
+                long renderDoneTicks, presentDoneTicks;
+                renderer.Render(capture, cfg);
+                renderDoneTicks = Stopwatch.GetTimestamp();
+                bool presented = renderer.Present(cfg.Vsync, cfg.NonBlockingPresent);
+                presentDoneTicks = Stopwatch.GetTimestamp();
+                if (!pathLogged)
+                {
+                    pathLogged = true;
+                    Log($"性能：采集路径=安全拷贝快照（独立纹理，立即释放源帧；已回退曾引起白闪的零拷贝试验）；输出采用固定节拍，来源缺帧时重复上一张；使用DXGI默认呈现队列；非阻塞Present={cfg.NonBlockingPresent}（DO_NOT_WAIT）。");
+                }
+                statRenderTicks += renderDoneTicks - renderStartTicks;
+                statPresentTicks += presentDoneTicks - renderDoneTicks;
+                if (presentDoneTicks - renderDoneTicks > statMaxPresent) statMaxPresent = presentDoneTicks - renderDoneTicks;
+                if (presented)
+                {
+                    framesRendered++;
+                    statFrames++;
+                    double presentMs = (presentDoneTicks - renderDoneTicks) * 1000.0 / Stopwatch.Frequency;
+                    presentEwmaMs = presentEwmaMs < 0 ? presentMs : presentEwmaMs * 0.75 + presentMs * 0.25;
+                    if (cfg.AdaptivePacing && requestedFps > 40 && !adaptiveReduced)
+                    {
+                        if (presentEwmaMs > 5.5) pressureFrames++;
+                        else pressureFrames = Math.Max(0, pressureFrames - 2);
+                        if (pressureFrames >= 8)
+                        {
+                            adaptiveReduced = true;
+                            pacingFps = 40;
+                            pressureFrames = 0;
+                            Log($"性能：检测到持续GPU压力（Present平滑耗时 {presentEwmaMs:F1} ms），自动把输出目标从 {requestedFps} 降到 40 FPS 以保持平滑；本次会话保持，重启镜像恢复。");
+                        }
+                    }
+                    if (lastFrameStart != 0)
+                    {
+                        long gap = presentDoneTicks - lastFrameStart;
+                        if (gap > statMaxGap) statMaxGap = gap;
+                        statObservedTicks += gap;
+                        totalObservedTicks += gap;
+                        double gapMs = gap * 1000.0 / Stopwatch.Frequency;
+                        CheckGpuRealtimeStall(gapMs);
+                        if (gapMs > 1000.0 / 48.0)
+                        {
+                            statSlowTicks += gap;
+                            totalSlowTicks += gap;
+                        }
+                        if (gapMs > 1000.0 / 30.0)
+                        {
+                            statStutters++;
+                            totalStutters++;
+                            statSlow30Ticks += gap;
+                            totalSlow30Ticks += gap;
+                        }
+                    }
+                    lastFrameStart = presentDoneTicks;
+                }
+                else
+                {
+                    // DXGI_ERROR_WAS_STILL_DRAWING: Backbuffer bleibt ausstehend. Nicht als
+                    // Ausgabeframe zaehlen und keinen neuen Frame zeichnen, bis Retry klappt.
+                    presentPending = true;
+                    statPresentSkips++;
+                    totalPresentSkips++;
+                    CheckGpuRealtimeSkipPressure();
+                    if (cfg.NonBlockingPresent && cfg.AdaptivePacing && requestedFps > 40 && !adaptiveReduced)
+                    {
+                        pressureFrames += 4;
+                        if (pressureFrames >= 8)
+                        {
+                            adaptiveReduced = true;
+                            pacingFps = 40;
+                            pressureFrames = 0;
+                            Log($"性能：非阻塞Present暂未接收（DO_NOT_WAIT跳过，GPU压力），自动把输出目标从 {requestedFps} 降到 40 FPS；本次会话保持，重启镜像恢复。");
+                        }
+                    }
+                }
+                PaceFrame(pacingFps, frameStartTicks, pacerTimer);
+                LogPerfWindow(false);
             }
 
+            LogPerfWindow(true);
+            double sessionSec = Math.Max(0.001, sessionClock.Elapsed.TotalSeconds);
+            double sessionBelow48 = totalObservedTicks > 0 ? totalSlowTicks * 100.0 / totalObservedTicks : 0;
+            double sessionBelow30 = totalObservedTicks > 0 ? totalSlow30Ticks * 100.0 / totalObservedTicks : 0;
+            Log($"本次渲染 {framesRendered} 帧，用时 {sessionSec:F1} 秒，平均 {framesRendered / sessionSec:F1} FPS；"
+                + $"≥48FPS时间 {100 - sessionBelow48:F1}%、≥30FPS时间 {100 - sessionBelow30:F1}%，卡顿(间隔>33.3ms) {totalStutters} 次 = {totalStutters * 60.0 / sessionSec:F2} 次/分钟；"
+                + $"非阻塞Present跳过 {totalPresentSkips} 次。");
             Log(sessionResult == SessionResult.Lost
                 ? "渲染会话已丢失，正在清理资源以重新初始化。"
                 : "渲染已结束，正在清理资源。");
@@ -445,6 +654,8 @@ public sealed class MirrorEngine
             // Stelle werfen (z.B. schon nach der Duplication, aber vor dem ersten Frame).
             // Reihenfolge beibehalten: Fenster zuletzt vor Device/Freigabe; die Capture
             // haelt Output/Device-Referenzen.
+            try { boost?.Dispose(); } catch { }
+            if (pacerTimer != IntPtr.Zero) { try { CloseHandle(pacerTimer); } catch { } pacerTimer = IntPtr.Zero; }
             if (keepAwakeOn) { try { KeepAwakeEnd(); } catch { } }
             if (window is not null)
             {
@@ -458,6 +669,36 @@ public sealed class MirrorEngine
             foreach (var disp in displays) { try { disp.Output.Dispose(); } catch { } }
             foreach (var ad in adapters) { try { ad.Dispose(); } catch { } }
             try { factory.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>Zusaetzlicher Frame-Pacer fuer max_fps &gt; 0. VSync bleibt unberuehrt; die
+    /// Wartezeit ist unterbrechbar, damit Stop() sofort reagiert. Die letzten Millisekunden
+    /// werden fein nachgewartet, damit 30/45/60 FPS nicht durch die Sleep-Zeitscheibe flattern.</summary>
+    private void PaceFrame(int maxFps, long frameStartTicks, IntPtr highResTimer)
+    {
+        if (maxFps <= 0) return;
+        double budgetMs = 1000.0 / maxFps;
+        while (!_stop)
+        {
+            double elapsedMs = (Stopwatch.GetTimestamp() - frameStartTicks) * 1000.0 / Stopwatch.Frequency;
+            double remainingMs = budgetMs - elapsedMs;
+            if (remainingMs <= 0.0) break;
+            if (remainingMs > 0.08 && highResTimer != IntPtr.Zero)
+            {
+                // Negative DueTime = relative in 100-ns units. High-resolution waitable timers
+                // (Win10 1803+) vermeiden die klassische 15,6-ms-Sleep-Ueberziehung, die ein
+                // 60-FPS-Limit sonst faktisch auf ~50 FPS druecken wuerde.
+                long due = -Math.Max(1L, (long)(remainingMs * 10000.0));
+                if (SetWaitableTimer(highResTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false))
+                {
+                    WaitForSingleObject(highResTimer, (uint)Math.Min(250, Math.Ceiling(remainingMs) + 10));
+                    continue;
+                }
+            }
+            if (remainingMs > 2.0) Thread.Sleep((int)Math.Min(remainingMs - 1.0, 10.0));
+            else if (remainingMs > 0.25) Thread.Yield();
+            else Thread.SpinWait(32);
         }
     }
 
@@ -481,6 +722,17 @@ public sealed class MirrorEngine
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern ExecutionState SetThreadExecutionState(ExecutionState esFlags);
+
+    private const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
+    private const uint TIMER_ALL_ACCESS = 0x001F0003;
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWaitableTimerExW(IntPtr attrs, string? name, uint flags, uint access);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetWaitableTimer(IntPtr timer, ref long dueTime, int periodMs, IntPtr completion, IntPtr arg, bool resume);
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     // Fensterrechteck (für die HDR-Erkennung im Fenster-Capture-Modus: auf welchem Monitor liegt es?).
     [StructLayout(LayoutKind.Sequential)]

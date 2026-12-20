@@ -3,7 +3,7 @@
   offline Simplified-Chinese installer with Inno Setup 7 (or 6).
 
   Requirements: .NET 9 SDK + Inno Setup 7 (official installer) or Inno Setup 6.
-  Output: installer\out\RitschyMirrorZHCN-Setup-1.3.2.exe
+  Output: installer\out\RitschyMirrorZHCN-Setup-1.3.3.exe
 #>
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -29,4 +29,4 @@ Write-Host "Using compiler: $iscc"
 & $iscc (Join-Path $root "installer\RitschyMirrorZHCN.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed (ISCC exit code $LASTEXITCODE)." }
 Write-Host ""
-Write-Host "Done -> installer\out\RitschyMirrorZHCN-Setup-1.3.2.exe" -ForegroundColor Green
+Write-Host "Done -> installer\out\RitschyMirrorZHCN-Setup-1.3.3.exe" -ForegroundColor Green

@@ -67,6 +67,8 @@ public sealed class Renderer : IDisposable
             };
             _swapChain = factory.CreateSwapChainForHwnd(_device, hwnd, scDesc);
             factory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAltEnter);
+            // Nur ein vorbereitetes Bild in der Queue: unter GPU-Konkurrenz weniger veraltete
+            // Frames und damit weniger fuehlbare Latenz. Fehler sind rein optional.
             CreateRtv();
 
             // Shader kompilieren. WICHTIG: den Byte-Array-Overload verwenden, nicht den
@@ -168,7 +170,14 @@ public sealed class Renderer : IDisposable
         };
         _ctx.UpdateSubresource(p, _cbuffer);
 
-        _ctx.ClearRenderTargetView(_rtv, new Color4(0f, 0f, 0f, 1f));
+        // Bei stretch oder passendem Seitenverhaeltnis deckt der Draw jedes Pixel ab; ein
+        // zusaetzliches Vollbild-Clear waere dann nur verschwendete GPU-Bandbreite. Fuer
+        // Letterbox/Pillarbox oder verschobene Viewports bleibt das Clear natuerlich erhalten.
+        bool coversFrame = vp.X <= 0.01f && vp.Y <= 0.01f
+                        && vp.X + vp.Width >= Width - 0.01f
+                        && vp.Y + vp.Height >= Height - 0.01f;
+        if (!coversFrame)
+            _ctx.ClearRenderTargetView(_rtv, new Color4(0f, 0f, 0f, 1f));
 
         // gemeinsame Pipeline-States
         _ctx.OMSetRenderTargets(_rtv);
@@ -283,7 +292,27 @@ public sealed class Renderer : IDisposable
         return (80f / paperwhite, System.Math.Max(cfg.SourcePeakNits / paperwhite, 1f));
     }
 
-    public void Present(bool vsync) => _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None);
+    /// <summary>
+    /// Blockierendes Present wie bisher. Rueckgabe true = Frame wurde angenommen.
+    /// nonBlocking=true verwendet DXGI_PRESENT_DO_NOT_WAIT: ist die Praesentations-Queue
+    /// durch GPU-Konkurrenz belegt, kehrt der Aufruf sofort mit "WasStillDrawing" zurueck,
+    /// statt den Render-Thread (und damit die ganze Bildausgabe) sekundenlang zu blockieren.
+    /// Der Aufrufer muss dann denselben bereits gezeichneten Backbuffer beim naechsten Takt
+    /// erneut Presenten, ohne neu zu zeichnen.
+    /// </summary>
+    public bool Present(bool vsync, bool nonBlocking)
+    {
+        if (!nonBlocking)
+        {
+            _swapChain.Present(vsync ? 1u : 0u, PresentFlags.None);
+            return true;
+        }
+        var result = _swapChain.Present(vsync ? 1u : 0u, PresentFlags.DoNotWait);
+        if (result.Success) return true;
+        if (result == Vortice.DXGI.ResultCode.WasStillDrawing) return false;
+        result.CheckError();
+        return true;
+    }
 
     public void Dispose()
     {

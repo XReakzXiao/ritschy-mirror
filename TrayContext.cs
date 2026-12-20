@@ -118,7 +118,7 @@ public sealed class TrayContext : ApplicationContext
             _settings.Activate();
             return;
         }
-        _settings = new SettingsForm(_engine, _appSettingsPath, _app);
+        _settings = new SettingsForm(_engine, _appSettingsPath, _app, RestartApplication);
         _settings.FormClosed += (_, _) => _settings = null;
         _settings.Show();
     }
@@ -155,5 +155,24 @@ public sealed class TrayContext : ApplicationContext
         _tray.Dispose();
         try { _marshal.Dispose(); } catch { }
         ExitThread();
+    }
+
+    /// <summary>Vollstaendiger Software-Neustart (nicht nur Mirror-Restart): wartet extern auf das
+    /// Ende dieser Instanz, damit Mutex/Tray/GPU-Session sauber freigegeben sind, und startet
+    /// dann dieselbe EXE mit den neu gespeicherten Einstellungen.</summary>
+    public void RestartApplication()
+    {
+        string exe = Environment.ProcessPath ?? throw new InvalidOperationException("无法解析当前exe路径");
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe, UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
+        };
+        psi.ArgumentList.Add("--restart-after-exit");
+        psi.ArgumentList.Add(Environment.ProcessId.ToString());
+        psi.ArgumentList.Add(exe);
+        var helper = Process.Start(psi) ?? throw new InvalidOperationException("无法启动重启助手");
+        try { helper.PriorityClass = ProcessPriorityClass.Normal; } catch { }
+        Quit();
     }
 }

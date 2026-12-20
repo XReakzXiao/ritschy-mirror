@@ -33,6 +33,9 @@ public interface ICaptureSource : IDisposable
 
     /// <summary>Shader-lesbare Kopie des letzten Frames (R16G16B16A16_Float). null = noch kein Frame.</summary>
     ID3D11ShaderResourceView? Srv { get; }
+    /// <summary>true = TryAcquire wartet nicht intern (WGC-Polling); der Render-Loop pausiert dann
+    /// kurz, statt einen CPU-Kern mit Leerlauf-Polling zu verbrennen.</summary>
+    bool PollsWithoutWaiting { get; }
 
     // ── Maus-Cursor (separat von DXGI geliefert; nur Monitor-Capture nutzt das, Fenster-Capture
     //    bäckt den Cursor bereits ins Frame → liefert hier dauerhaft „nicht sichtbar"). ─────────
@@ -43,10 +46,11 @@ public interface ICaptureSource : IDisposable
     int CursorH { get; }
     ID3D11ShaderResourceView? CursorSrv { get; }
 
-    /// <summary>Neues Frame holen + in die SRV kopieren. true = neues Frame, false = Timeout/keins.
+    /// <summary>Neues Frame holen + in die eigene SRV kopieren. true = neues Frame, false = Timeout/keins.
     /// Wirft bei einem echten Verlust (z.B. ACCESS_LOST / Quelle weg) → der Render-Loop entscheidet
     /// dann über Wiederherstellung (<see cref="Recover"/>) bzw. Voll-Reinit.</summary>
     bool TryAcquire(ID3D11DeviceContext ctx, int timeoutMs = 16);
+
 
     /// <summary>Die Quelle nach einem Verlust ohne Voll-Reinit wieder aufsetzen (z.B. Duplication
     /// neu erzeugen / Frame-Pool neu anlegen). true = erholt, false = unwiederbringlich (Aufrufer
