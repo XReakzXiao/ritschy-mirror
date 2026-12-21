@@ -1,5 +1,8 @@
 # Roadmap
 
+> Historical upstream notes. The old HKCU Run/Startup-folder autostart described below was
+> replaced in 1.3.4 by a Windows Task Scheduler logon task; see README.zh-CN.md.
+
 ## Done in v1.3.2 ✓
 
 - **Correct colour maths for an SDR source.** DXGI Desktop Duplication and Windows.Graphics.Capture

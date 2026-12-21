@@ -1,29 +1,34 @@
 <#
-  install.ps1 - RitschyMirrorZHCN offline local install on any Windows PC.
-  Copies the publish output to %LOCALAPPDATA%\RitschyMirrorZHCN and creates Start Menu
-  plus optional login-autostart shortcuts. This build is fully offline: it makes
-  NO network connections, opens NO HTTP listener and changes NO firewall/URL-ACL.
+  install.ps1 - optional source-tree local install of the published 1.3.4 build.
+  The official release installer is installer\RitschyMirrorZHCN.iss -> Setup EXE.
+  This helper is fully offline: no updates, HTTP listener, firewall or URL-ACL changes.
 
-  Usage:
-    powershell -ExecutionPolicy Bypass -File install.ps1                 # with login autostart
-    powershell -ExecutionPolicy Bypass -File install.ps1 -NoAutostart    # shortcuts only
+  Run from an elevated PowerShell (Run as administrator):
+    powershell -ExecutionPolicy Bypass -File install.ps1                 # with logon autostart
+    powershell -ExecutionPolicy Bypass -File install.ps1 -NoAutostart    # no logon task
 
-  ASCII-only (Windows PowerShell 5.1 reads no-BOM .ps1 in the ANSI code page).
+  1.3.4: logon autostart is a Task Scheduler task (HighestAvailable / InteractiveToken),
+  managed by the app's hidden --update-login-autostart mode. No Run registry value and no
+  Startup-folder shortcut is created. ASCII-only for Windows PowerShell 5.1.
 #>
 [CmdletBinding()]
 param(
     [switch]$NoAutostart
 )
 $ErrorActionPreference = "Stop"
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "Run this developer helper from an elevated PowerShell. The release Setup EXE requests UAC by itself."
+}
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $src = Join-Path $dir "publish"
 $exeSrc = Join-Path $src "RitschyMirrorZHCN.exe"
 if (-not (Test-Path $exeSrc)) { throw "publish/RitschyMirrorZHCN.exe not found - run publish.ps1 first." }
 
-$dest = Join-Path $env:LOCALAPPDATA "RitschyMirrorZHCN"
+$dest = Join-Path $env:LOCALAPPDATA "Programs\RitschyMirrorZHCN"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
-# Copy files; never overwrite existing user config on update.
+# Copy files; never overwrite existing user configuration on update.
 $keep = @("mirror_config.json", "app_settings.json")
 Get-ChildItem $src -File | ForEach-Object {
     $target = Join-Path $dest $_.Name
@@ -31,7 +36,7 @@ Get-ChildItem $src -File | ForEach-Object {
     Copy-Item $_.FullName $target -Force
 }
 $exe = Join-Path $dest "RitschyMirrorZHCN.exe"
-Write-Host "Installed to: $dest" -ForegroundColor Green
+Write-Host "Installed to: $exe" -ForegroundColor Green
 
 $wsh = New-Object -ComObject WScript.Shell
 function New-Lnk($path) {
@@ -42,10 +47,12 @@ function New-Lnk($path) {
 }
 New-Lnk (Join-Path ([Environment]::GetFolderPath("Programs")) "RitschyMirrorZHCN.lnk")
 
-if (-not $NoAutostart) {
-    New-Lnk (Join-Path ([Environment]::GetFolderPath("Startup")) "RitschyMirrorZHCN.lnk")
-    Write-Host "Login autostart shortcut created." -ForegroundColor Green
+$desired = if ($NoAutostart) { "0" } else { "1" }
+$proc = Start-Process -FilePath $exe -ArgumentList "--update-login-autostart", $desired -WorkingDirectory $dest -PassThru -Wait
+if ($proc.ExitCode -ne 0) {
+    throw "Task Scheduler autostart update failed (exit code $($proc.ExitCode)); see $dest\mirror.log"
 }
+if ($NoAutostart) { Write-Host "Logon task disabled/removed." -ForegroundColor Green }
+else { Write-Host "Logon Task Scheduler entry created (HighestAvailable). The app setting 'autostart mirror' still controls mirror start." -ForegroundColor Green }
 
-Write-Host ""
-Write-Host "Run: `"$exe`" -> tray icon -> Settings. Fully offline: no update check, no HTTP service, no listening port." -ForegroundColor Cyan
+Write-Host "Run: `"$exe`" -> UAC administrator -> tray icon -> Settings. Fully offline." -ForegroundColor Cyan

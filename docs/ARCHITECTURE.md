@@ -1,5 +1,10 @@
 # RitschyMirror — Architecture & Reference
 
+> Historical upstream design notes (pre-1.3.2). The HTTP control agent, remote API and
+> update checker listed near the end of this file were removed from RitschyMirrorZHCN.
+> For current 1.3.4 behavior, logon Task Scheduler autostart, settings and build steps,
+> use README.zh-CN.md and CHANGELOG.zh-CN.md as the authoritative documents.
+
 Internal/technical documentation. For the user-facing overview see the main
 [README](../README.md).
 
